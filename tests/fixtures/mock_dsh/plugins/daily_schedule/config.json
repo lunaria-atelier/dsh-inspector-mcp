@@ -1,0 +1,6 @@
+{
+  "enabled": true,
+  "cron": "0 9 * * *",
+  "feishu_webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/9f8e7d6c-feishu-secret-token-12345",
+  "http_proxy": "http://proxyuser:CorpPass123@proxy.corp.local:3128"
+}

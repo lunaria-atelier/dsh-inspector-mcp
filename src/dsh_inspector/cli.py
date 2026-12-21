@@ -1,0 +1,228 @@
+"""Unified CLI entrypoint: discover / dryrun / serve."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+
+from dsh_inspector.collectors import (
+    build_envelope,
+    collect_plugin_summary,
+    collect_prompt_pipeline,
+    collect_runtime_health,
+    collect_sanitized_config,
+    collect_topology,
+)
+from dsh_inspector.config import ConfigError, InspectorConfig
+from dsh_inspector.discover import discover_profile, write_discovered_profile
+from dsh_inspector.profile import ProfileError, load_profile
+from dsh_inspector.safe_reader import SafeReader, SecurityViolationError
+from dsh_inspector.server import create_app
+
+_LEAK_AUDIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("vendor_sk", re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b")),
+    ("vendor_gh", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
+    ("vendor_gh_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("vendor_google", re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")),
+    ("vendor_slack", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("vendor_aws", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("vendor_whsec", re.compile(r"\bwhsec_[A-Za-z0-9_-]{16,}\b")),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
+    ("url_userinfo", re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:[^/\s@]+@")),
+    ("pem_header", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+)
+
+
+def _scan_for_leaks(serialized_output: str) -> list[str]:
+    findings: list[str] = []
+    for label, pattern in _LEAK_AUDIT_PATTERNS:
+        if pattern.search(serialized_output):
+            findings.append(label)
+    return findings
+
+
+def _cmd_discover(args: argparse.Namespace) -> int:
+    dsh_root = Path(args.dsh_root)
+    data_dir = Path(args.data_dir) if args.data_dir else None
+    out_path = Path(args.out)
+
+    report = discover_profile(dsh_root=dsh_root, data_dir=data_dir)
+    written = write_discovered_profile(
+        report,
+        out_path=out_path,
+        dsh_root=dsh_root,
+        data_dir=data_dir,
+    )
+
+    print(f"Discovered draft profile written to: {written}")
+    print(f"  Core configs:       {len(report.detected_core_configs)}")
+    print(f"  Plugin roots:       {len(report.detected_plugin_roots)}")
+    print(f"  Plugins:            {len(report.detected_plugins)}")
+    print(f"  Prompt templates:   {len(report.detected_prompt_templates)}")
+    print(f"  Logs:               {len(report.detected_logs)}")
+    print(f"  Heartbeats/state:   {len(report.detected_heartbeats)}")
+    print(f"  Auto-blacklisted:   {len(report.detected_sensitive_paths)}")
+    if report.detected_sensitive_paths:
+        print("  Sensitive paths excluded (review manually):")
+        for item in report.detected_sensitive_paths:
+            print(f"    - {item}")
+    return 0
+
+
+def run_dryrun_audit(config: InspectorConfig) -> dict[str, Any]:
+    """Execute all 5 collectors locally and run automated secret-pattern leak checks."""
+    config.validate_paths()
+    profile = load_profile(config.profile_path)
+    reader = SafeReader(
+        dsh_root=config.dsh_root,  # type: ignore[arg-type]
+        data_dir=config.dsh_data_dir,
+        extra_blacklist=profile.extra_blacklist,
+    )
+    prompt_mode = config.get_active_prompt_mode()
+
+    topo_data, topo_warn = collect_topology(reader, profile)
+    topo_env = build_envelope(topo_data, topo_warn, max_chars=config.max_response_chars)
+
+    cfg_data, cfg_warn = collect_sanitized_config(reader, profile, scope="all")
+    cfg_env = build_envelope(cfg_data, cfg_warn, max_chars=config.max_response_chars)
+
+    prompt_data, prompt_warn = collect_prompt_pipeline(reader, profile, prompt_mode=prompt_mode)
+    prompt_env = build_envelope(prompt_data, prompt_warn, max_chars=config.max_response_chars)
+
+    health_data, health_warn = collect_runtime_health(reader, profile, lines=50, level="WARN")
+    health_env = build_envelope(health_data, health_warn, max_chars=config.max_response_chars)
+
+    plugin_summaries: dict[str, Any] = {}
+    for plugin in topo_data.get("plugins", []):
+        name = plugin["name"]
+        p_data, p_warn = collect_plugin_summary(reader, profile, plugin_name=name)
+        plugin_summaries[name] = build_envelope(p_data, p_warn, max_chars=config.max_response_chars)
+
+    results: dict[str, Any] = {
+        "get_dsh_topology": topo_env,
+        "get_sanitized_config": cfg_env,
+        "get_prompt_pipeline": prompt_env,
+        "get_runtime_health": health_env,
+        "get_plugin_summary": plugin_summaries,
+    }
+    leak_findings = _scan_for_leaks(json.dumps(results, ensure_ascii=False))
+    return {
+        "profile_path": str(config.profile_path),
+        "dsh_root": str(config.dsh_root),
+        "prompt_mode": prompt_mode,
+        "leak_audit_passed": len(leak_findings) == 0,
+        "leak_findings": leak_findings,
+        "tools": results,
+    }
+
+
+def _cmd_dryrun(args: argparse.Namespace) -> int:
+    env_file = Path(args.env_file) if args.env_file else None
+    config = InspectorConfig.from_env(
+        env_file=env_file,
+        dsh_root_override=Path(args.dsh_root) if args.dsh_root else None,
+        dsh_data_dir_override=Path(args.data_dir) if args.data_dir else None,
+        profile_path_override=Path(args.profile) if args.profile else None,
+        prompt_mode_override=args.prompt_mode,
+    )
+    audit = run_dryrun_audit(config)
+    if args.json:
+        print(json.dumps(audit, ensure_ascii=False, indent=2))
+    else:
+        print("=== DSH Inspector Dry-Run Audit ===")
+        print(f"DSH_ROOT:     {audit['dsh_root']}")
+        print(f"PROFILE:      {audit['profile_path']}")
+        print(f"PROMPT_MODE:  {audit['prompt_mode']}")
+        print(f"LEAK CHECK:   {'PASS (0 patterns matched)' if audit['leak_audit_passed'] else 'FAIL: ' + ', '.join(audit['leak_findings'])}")
+        print()
+        for tool_name, payload in audit["tools"].items():
+            if tool_name == "get_plugin_summary":
+                for plugin_name, p_env in payload.items():
+                    print(f"--- Tool: {tool_name}({plugin_name}) ---")
+                    print(json.dumps(p_env, ensure_ascii=False, indent=2))
+                    print()
+            else:
+                print(f"--- Tool: {tool_name}() ---")
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                print()
+    return 0 if audit["leak_audit_passed"] else 2
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    env_file = Path(args.env_file) if args.env_file else None
+    config = InspectorConfig.from_env(
+        env_file=env_file,
+        dsh_root_override=Path(args.dsh_root) if args.dsh_root else None,
+        dsh_data_dir_override=Path(args.data_dir) if args.data_dir else None,
+        profile_path_override=Path(args.profile) if args.profile else None,
+        host_override=args.host,
+        port_override=args.port,
+    )
+    # Fail-closed check before constructing or running the HTTP server.
+    config.validate_for_serve()
+    app = create_app(config)
+    uvicorn.run(app, host=config.host, port=config.port)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dsh-inspector",
+        description="Standalone read-only architecture analysis MCP server for DSH.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_disc = sub.add_parser("discover", help="Read-only scan generating draft dsh_profile.yaml.")
+    p_disc.add_argument("--dsh-root", required=True, help="Path to target DSH directory.")
+    p_disc.add_argument("--data-dir", default=None, help="Optional separate DSH data/log dir.")
+    p_disc.add_argument(
+        "--out",
+        default="dsh_profile.yaml",
+        help="Output path for draft profile (must be outside DSH_ROOT).",
+    )
+    p_disc.set_defaults(func=_cmd_discover)
+
+    p_dry = sub.add_parser("dryrun", help="Run all 5 tools locally for human zero-leak audit.")
+    p_dry.add_argument("--dsh-root", default=None, help="Override DSH_ROOT.")
+    p_dry.add_argument("--data-dir", default=None, help="Override DSH_DATA_DIR.")
+    p_dry.add_argument("--profile", default=None, help="Override DSH_PROFILE_PATH.")
+    p_dry.add_argument(
+        "--prompt-mode",
+        choices=("metadata", "summary"),
+        default=None,
+        help="Override PROMPT_MODE.",
+    )
+    p_dry.add_argument("--env-file", default=None, help="Optional .env file outside DSH_ROOT.")
+    p_dry.add_argument("--json", action="store_true", help="Print structured JSON output.")
+    p_dry.set_defaults(func=_cmd_dryrun)
+
+    p_srv = sub.add_parser("serve", help="Start authenticated Streamable HTTP MCP server.")
+    p_srv.add_argument("--dsh-root", default=None, help="Override DSH_ROOT.")
+    p_srv.add_argument("--data-dir", default=None, help="Override DSH_DATA_DIR.")
+    p_srv.add_argument("--profile", default=None, help="Override DSH_PROFILE_PATH.")
+    p_srv.add_argument("--host", default=None, help="Override INSPECTOR_HOST.")
+    p_srv.add_argument("--port", type=int, default=None, help="Override INSPECTOR_PORT.")
+    p_srv.add_argument("--env-file", default=None, help="Optional .env file outside DSH_ROOT.")
+    p_srv.set_defaults(func=_cmd_serve)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except (ConfigError, ProfileError, SecurityViolationError, FileNotFoundError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

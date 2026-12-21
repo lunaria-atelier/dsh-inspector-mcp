@@ -1,0 +1,10 @@
+name: router_guard
+version: "2.1.0"
+description: "Routes LLM traffic with budget guards and fallback rules."
+priority: 20
+entry: plugin.py
+dependencies:
+  - core_bus
+  - rate_limiter
+hooks:
+  - before_llm_call

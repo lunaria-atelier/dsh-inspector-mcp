@@ -1,0 +1,14 @@
+# Python & packaging
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Root-level runtime config (anchored so tests/fixtures/mock_dsh/.env is tracked)
+/.env
+/dsh_profile.yaml

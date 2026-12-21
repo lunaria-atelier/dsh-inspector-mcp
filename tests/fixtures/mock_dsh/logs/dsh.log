@@ -1,0 +1,10 @@
+2026-12-21T01:55:00Z INFO core.boot DSH booted version=1.4.2 mode=production
+2026-12-21T01:56:10Z WARN plugins.daily_schedule Retrying webhook POST https://open.feishu.cn/open-apis/bot/v2/hook/9f8e7d6c-feishu-secret-token-12345
+2026-12-21T01:57:22Z ERROR plugins.router_guard Upstream call failed with Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
+Traceback (most recent call last):
+  File "plugins/router_guard/plugin.py", line 18, in select_model
+    api_key=sk-logsecretkey1234567890abcdef gh_token=ghp_1234567890abcdefghij1234567890 aws=AKIAIOSFODNN7EXAMPLE
+    url=http://proxyuser:CorpPass123@proxy.corp.local:3128/chat?token=secret123&mode=fast
+    request_body={"messages": [{"role": "user", "content": "PRIVATE_CHAT_TEXT_IN_LOG"}]}
+RuntimeError: Upstream timeout
+2026-12-21T01:58:00Z INFO core.heartbeat Heartbeat tick completed

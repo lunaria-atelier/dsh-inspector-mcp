@@ -1,0 +1,9 @@
+{
+  "name": "legacy_webhook",
+  "version": "0.3.0",
+  "description": "Deprecated external webhook dispatcher.",
+  "main": "index.ts",
+  "dependencies": {
+    "undici": "^6.0.0"
+  }
+}

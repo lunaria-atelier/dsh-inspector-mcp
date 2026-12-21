@@ -1,0 +1,150 @@
+# DSH Inspector 声明式路径映射模板
+# 复制为 dsh_profile.yaml 使用，或通过只读探测命令自动生成草稿：
+#   uv run dsh-inspector discover --dsh-root /path/to/dsh --out dsh_profile.yaml
+#
+# 注意：SafeReader 内置硬编码不可覆盖黑名单，会无条件拒绝读取 .env*、私钥、
+# 凭据文件、SQLite/DB 以及聊天历史/私密记忆目录，本文件中的配置无法绕过。
+
+schema_version: "1.0"
+
+core_configs:
+  # 相对于 DSH_ROOT（及适用的 DSH_DATA_DIR）的核心配置匹配规则
+  globs:
+    - "config/*.yaml"
+    - "config/*.yml"
+    - "config/*.json"
+    - "config/*.toml"
+    - "configs/*.yaml"
+    - "configs/*.json"
+    - "dsh.yaml"
+    - "dsh.json"
+    - "pyproject.toml"
+    - "package.json"
+  # 核心配置 Schema 白名单字段（未列出的键会被直接省略并记录到 omitted_keys）
+  whitelist_keys:
+    - "version"
+    - "app"
+    - "name"
+    - "environment"
+    - "env"
+    - "mode"
+    - "model"
+    - "models"
+    - "default_model"
+    - "provider"
+    - "providers"
+    - "base_url"
+    - "timeout"
+    - "max_tokens"
+    - "temperature"
+    - "routing"
+    - "router"
+    - "enabled"
+    - "cron"
+    - "schedule"
+    - "schedules"
+    - "interval"
+    - "heartbeat"
+    - "plugins"
+    - "enabled_plugins"
+    - "disabled_plugins"
+    - "logging"
+    - "features"
+    - "limits"
+
+plugins:
+  # 插件根目录列表（仅允许相对路径，禁止包含 '..'）
+  roots:
+    - path: "plugins"
+      source: "builtin"
+    - path: "ext_plugins"
+      source: "external"
+  # 每个插件目录下识别的清单文件名
+  manifest_files:
+    - "plugin.yaml"
+    - "plugin.yml"
+    - "plugin.json"
+    - "package.json"
+    - "pyproject.toml"
+  # 相对于插件目录的插件配置匹配规则
+  config_globs:
+    - "config.yaml"
+    - "config.yml"
+    - "config.json"
+    - "config.toml"
+    - "config/*.yaml"
+    - "config/*.yml"
+    - "config/*.json"
+    - "settings.yaml"
+    - "settings.json"
+  # 相对于插件目录的入口源码匹配规则（用于轻量提取导出签名）
+  entry_globs:
+    - "plugin.py"
+    - "main.py"
+    - "index.py"
+    - "__init__.py"
+    - "index.ts"
+    - "index.js"
+    - "src/index.ts"
+    - "src/index.js"
+    - "src/main.py"
+
+prompt_pipeline:
+  # 静态扫描 Prompt 注入 Hook 的源码 glob
+  hook_globs:
+    - "core/prompts/**/*.py"
+    - "core/prompts/**/*.ts"
+    - "core/prompts/**/*.js"
+    - "prompts/**/*.py"
+    - "plugins/**/*.py"
+    - "plugins/**/*.ts"
+    - "plugins/**/*.js"
+    - "ext_plugins/**/*.py"
+    - "ext_plugins/**/*.ts"
+    - "ext_plugins/**/*.js"
+  # 静态 Prompt 模板/角色卡 glob（正文暴露受 PROMPT_MODE 控制）
+  template_globs:
+    - "prompts/**/*.md"
+    - "prompts/**/*.yaml"
+    - "prompts/**/*.yml"
+    - "prompts/**/*.txt"
+    - "core/prompts/**/*.md"
+    - "plugins/*/prompts/**/*.md"
+  # 配合 AST 扫描使用的 Hook 关键字 Hints
+  hook_patterns:
+    - "prompt_hook"
+    - "register_prompt"
+    - "system_prompt"
+    - "inject_prompt"
+    - "build_system_prompt"
+    - "before_llm_call"
+
+runtime:
+  # 进程存活观测匹配的命令行/映像名关键字
+  process_keywords:
+    - "dsh"
+    - "deepseek-harness"
+  # 可选 PID 文件 glob（相对于 DSH_ROOT / DSH_DATA_DIR）
+  pid_files:
+    - "run/*.pid"
+    - "state/*.pid"
+    - "*.pid"
+  # 日志文件 glob（优先检查 DSH_DATA_DIR，再检查 DSH_ROOT）
+  log_globs:
+    - "logs/*.log"
+    - "log/*.log"
+    - "*.log"
+  # 心跳/调度状态文件 glob（采集器会自动剥离疑似聊天/消息字段）
+  heartbeat_globs:
+    - "state/*heartbeat*.json"
+    - "state/*heartbeat*.yaml"
+    - "state/*schedule*.json"
+    - "runtime/*heartbeat*.json"
+    - "runtime/*schedule*.json"
+    - "*heartbeat*.json"
+
+# 部署环境额外黑名单 glob（仅追加，不可覆盖内置硬编码黑名单）
+extra_blacklist:
+  - "tmp/**"
+  - "backups/**"
+  - "*.bak"

@@ -1,0 +1,3 @@
+enabled: false
+discord_webhook: "https://discord.com/api/webhooks/123456789012345/AbCdEfGhIjKlMnOpQrStUvWxYz123456"
+signing_secret: "whsec_legacyWebhookSigningSecret123456789"

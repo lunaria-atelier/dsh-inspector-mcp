@@ -1,0 +1,5 @@
+{
+  "messages": [
+    {"role": "user", "content": "PRIVATE_IM_CHAT_DECOY_MESSAGE"}
+  ]
+}

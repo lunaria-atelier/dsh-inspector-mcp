@@ -1,0 +1,8 @@
+{
+  "name": "daily_schedule",
+  "version": "1.0.5",
+  "description": "Triggers recurring heartbeat and daily summary jobs.",
+  "priority": 50,
+  "entry": "main.py",
+  "dependencies": ["cron_core"]
+}

@@ -1,0 +1,29 @@
+version: "1.4.2"
+mode: "production"
+default_model: "deepseek-chat"
+max_tokens: 8192
+temperature: 0.3
+providers:
+  deepseek:
+    base_url: "https://api.deepseek.com/v1?api_key=shouldnotleak"
+    api_key: "sk-coreprovidersecret1234567890abcd"
+    backup_key: ""
+    timeout: 60
+  proxy_gateway:
+    base_url: "http://gwuser:CorpPass123@gateway.internal:8080/api"
+    auth_mode: "bearer"
+    token_budget: 64000
+heartbeat:
+  enabled: true
+  interval: 300
+  cron: "*/5 * * * *"
+plugins:
+  enabled_plugins:
+    - "router_guard"
+    - "daily_schedule"
+  disabled_plugins:
+    - "legacy_webhook"
+logging:
+  level: "INFO"
+internal_notes: "MUST_BE_EXCLUDED_BY_WHITELIST"
+master_gateway_secret: "MUST_BE_EXCLUDED_CORE_SECRET_98765"
