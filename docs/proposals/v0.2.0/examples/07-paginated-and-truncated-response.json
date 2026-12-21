@@ -1,0 +1,117 @@
+{
+  "envelope_version": "0.2.0",
+  "tool": "get_sanitized_config",
+  "ok": true,
+  "snapshot": {
+    "snapshot_id": "snap_20261221T120000Z_a1b2c3d4e5f6",
+    "collected_at": "2026-12-21T12:00:00Z",
+    "age_seconds": 45,
+    "freshness": "fresh",
+    "completeness": "full",
+    "mode": "snapshot",
+    "last_refresh_attempt": {
+      "attempted_at": "2026-12-21T12:00:00Z",
+      "outcome": "succeeded",
+      "error_codes": []
+    }
+  },
+  "pagination": {
+    "page_size": 2,
+    "returned_count": 2,
+    "total_count": 14,
+    "has_more": true,
+    "next_cursor": "eyJvZmZzZXQiOjIsInNuYXBzaG90X2lkIjoic25hcF8yMDI2MTIyMVQxMjAwMDBaX2ExYjJjM2Q0ZTVmNiJ9",
+    "sort_order": "canonical_row_path_asc"
+  },
+  "truncation": {
+    "truncated": true,
+    "max_chars": 12000,
+    "serialized_chars": 2586,
+    "omitted_items_count": 12,
+    "reason": "page_limit"
+  },
+  "warnings": [
+    {
+      "code": "WARN_RESPONSE_TRUNCATED",
+      "severity": "warning",
+      "component": "loader_tree_and_presets",
+      "logical_target": "all",
+      "summary": "Returned 2 of 14 rows; pass next_cursor to fetch the next page."
+    }
+  ],
+  "error": null,
+  "data": {
+    "scope_resolved": "all",
+    "layer_stack": [
+      {
+        "layer_id": "bundle:@deepseek-ai/dsh-base",
+        "layer_order": 0,
+        "layer_kind": "bundle_patch",
+        "availability": "present"
+      },
+      {
+        "layer_id": "profile:web:cordis.patch.yml",
+        "layer_order": 4,
+        "layer_kind": "profile_patch",
+        "availability": "present"
+      }
+    ],
+    "rows": [
+      {
+        "canonical_row_path": "fictional-diagram-tools",
+        "module_specifier": "@fictional-org/dsh-diagram-helper/tools",
+        "declared_by_layer": "bundle:@fictional-org/dsh-diagram-helper",
+        "winning_config_layer": "profile:web:cordis.patch.yml",
+        "replaces_whole_config": true,
+        "dropped_config_keys_hint": ["legacy_format"],
+        "disabled_directive": false,
+        "lifecycle": {
+          "installed": "true",
+          "configured": "true",
+          "enabled": "true",
+          "runtime_verified": "unknown"
+        },
+        "runtime_application_state": "unknown",
+        "whitelisted_config": {
+          "policy_mode": "adapter_allowlist",
+          "adapter_id": "fictional.diagram_helper.v1",
+          "availability": "present",
+          "allowed_fields": {
+            "format": "mermaid",
+            "max_tokens": 2048
+          },
+          "omitted_key_count": 0,
+          "withheld_dynamic_key_count": 0
+        }
+      },
+      {
+        "canonical_row_path": "system-prompt",
+        "module_specifier": "@deepseek-ai/dsh-system-prompt",
+        "declared_by_layer": "bundle:@deepseek-ai/dsh-base",
+        "winning_config_layer": "bundle:@deepseek-ai/dsh-base",
+        "replaces_whole_config": false,
+        "dropped_config_keys_hint": [],
+        "disabled_directive": false,
+        "lifecycle": {
+          "installed": "true",
+          "configured": "true",
+          "enabled": "true",
+          "runtime_verified": "unknown"
+        },
+        "runtime_application_state": "unknown",
+        "whitelisted_config": {
+          "policy_mode": "core_schema_allowlist",
+          "adapter_id": "core.system_prompt.v1",
+          "availability": "present",
+          "allowed_fields": {
+            "includeHarnessIdentity": true,
+            "includeRuntimeContext": true
+          },
+          "omitted_key_count": 2,
+          "withheld_dynamic_key_count": 0
+        }
+      }
+    ],
+    "presets_policy": []
+  }
+}

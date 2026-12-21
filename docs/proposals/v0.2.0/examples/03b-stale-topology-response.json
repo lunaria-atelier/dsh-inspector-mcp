@@ -1,0 +1,76 @@
+{
+  "envelope_version": "0.2.0",
+  "tool": "get_dsh_topology",
+  "ok": true,
+  "snapshot": {
+    "snapshot_id": "snap_20261221T120000Z_a1b2c3d4e5f6",
+    "collected_at": "2026-12-21T12:00:00Z",
+    "age_seconds": 5460,
+    "freshness": "stale_due_to_failed_refresh",
+    "completeness": "full",
+    "mode": "snapshot",
+    "last_refresh_attempt": {
+      "attempted_at": "2026-12-21T13:30:00Z",
+      "outcome": "failed_kept_previous",
+      "error_codes": ["ERR_COMPONENT_COLLECTION_FAILED"]
+    }
+  },
+  "pagination": {
+    "page_size": 50,
+    "returned_count": 1,
+    "total_count": 1,
+    "has_more": false,
+    "next_cursor": null,
+    "sort_order": "order_index_asc"
+  },
+  "truncation": {
+    "truncated": false,
+    "max_chars": 12000,
+    "serialized_chars": 1566,
+    "omitted_items_count": 0,
+    "reason": null
+  },
+  "warnings": [
+    {
+      "code": "WARN_SNAPSHOT_STALE_REFRESH_FAILED",
+      "severity": "warning",
+      "component": "profile_composition",
+      "logical_target": "snap_20261221T120000Z_a1b2c3d4e5f6",
+      "summary": "Latest refresh failed; serving last-known-good snapshot retained from prior successful collection."
+    }
+  ],
+  "error": null,
+  "data": {
+    "dsh_version": "0.2.2-rc.1",
+    "distribution_form": "npm_global",
+    "profile_name": "web",
+    "layout_kind": "dsh_native_v2",
+    "counts": {
+      "bundles": 1,
+      "skipped_bundles": 0,
+      "packages": 1,
+      "loader_rows": 1,
+      "plugin_instances": 1,
+      "presets": 0
+    },
+    "bundles": [
+      {
+        "bundle_name": "@deepseek-ai/dsh-base",
+        "order_index": 0,
+        "resolution_origin": "shipped",
+        "resolved_version": "0.2.2-rc.1",
+        "status": "loaded_static"
+      }
+    ],
+    "presets_roster": [],
+    "plugin_instances_summary": [
+      {
+        "static_instance_key": "inst:system-prompt",
+        "canonical_row_path": "system-prompt",
+        "package_name": "@deepseek-ai/dsh-system-prompt",
+        "effective_stage": "enabled",
+        "runtime_verified": "unknown"
+      }
+    ]
+  }
+}

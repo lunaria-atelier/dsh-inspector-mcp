@@ -1,0 +1,260 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lunaria-atelier.dev/dsh-inspector-mcp/v0.2.0/profile-and-config.schema.json",
+  "title": "dsh-inspector-mcp v0.2.0 Collector Profile & MCP Server Configuration",
+  "description": "Strict separation between CollectorProfileConfig (read-only DSH target access, no network listener) and McpServerConfig (unprivileged snapshot reader, network listener, live mode explicitly gated and disabled by default).",
+  "oneOf": [
+    { "$ref": "#/$defs/CollectorProfileConfig" },
+    { "$ref": "#/$defs/McpServerConfig" }
+  ],
+  "$defs": {
+    "HostPathString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Local operator-configured directory or file path (never emitted in MCP responses or snapshots)."
+    },
+    "CollectorProfileConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "config_kind",
+        "target",
+        "collection_policy",
+        "diagnostics_policy",
+        "snapshot_store",
+        "config_allowlists"
+      ],
+      "properties": {
+        "schema_version": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+        "config_kind": { "const": "collector_profile" },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["layout_kind", "profile_name", "dsh_home_path", "profile_dir_path"],
+          "properties": {
+            "layout_kind": {
+              "type": "string",
+              "enum": ["dsh_native_v2", "legacy_v1_compat", "hybrid"]
+            },
+            "profile_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+            "dsh_install_path": {
+              "oneOf": [{ "$ref": "#/$defs/HostPathString" }, { "type": "null" }]
+            },
+            "dsh_home_path": { "$ref": "#/$defs/HostPathString" },
+            "profile_dir_path": { "$ref": "#/$defs/HostPathString" },
+            "workspace_paths": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["workspace_alias", "path"],
+                "properties": {
+                  "workspace_alias": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                  "path": { "$ref": "#/$defs/HostPathString" }
+                }
+              }
+            },
+            "extra_blacklist": {
+              "type": "array",
+              "maxItems": 128,
+              "description": "Append-only exclusion globs. Cannot weaken SafeReader hardcoded blacklists.",
+              "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        },
+        "collection_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enable_git_probe",
+            "enable_process_probe",
+            "process_service_units",
+            "pid_file_globs",
+            "max_file_bytes",
+            "max_files_scanned",
+            "max_scan_depth",
+            "max_total_bytes",
+            "max_duration_seconds"
+          ],
+          "properties": {
+            "enable_git_probe": { "type": "boolean", "default": false },
+            "enable_process_probe": { "type": "boolean", "default": true },
+            "process_service_units": {
+              "type": "array",
+              "maxItems": 16,
+              "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+            },
+            "pid_file_globs": {
+              "type": "array",
+              "maxItems": 16,
+              "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+            },
+            "max_file_bytes": { "type": "integer", "minimum": 1024, "maximum": 4194304, "default": 524288 },
+            "max_files_scanned": { "type": "integer", "minimum": 10, "maximum": 20000, "default": 2000 },
+            "max_scan_depth": { "type": "integer", "minimum": 1, "maximum": 12, "default": 6 },
+            "max_total_bytes": { "type": "integer", "minimum": 10240, "maximum": 134217728, "default": 33554432 },
+            "max_duration_seconds": { "type": "integer", "minimum": 5, "maximum": 300, "default": 30 }
+          }
+        },
+        "diagnostics_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Local-operator-only opt-in controls. Remote MCP agents cannot modify these flags.",
+          "required": [
+            "allow_readme_excerpts",
+            "allow_prompt_summaries",
+            "allow_structured_error_categories"
+          ],
+          "properties": {
+            "allow_readme_excerpts": { "type": "boolean", "default": false },
+            "allow_prompt_summaries": { "type": "boolean", "default": false },
+            "allow_structured_error_categories": { "type": "boolean", "default": true }
+          }
+        },
+        "snapshot_store": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["output_dir", "ttl_seconds", "max_snapshots", "max_age_days", "file_mode_octal"],
+          "properties": {
+            "output_dir": { "$ref": "#/$defs/HostPathString" },
+            "ttl_seconds": { "type": "integer", "minimum": 60, "maximum": 604800, "default": 3600 },
+            "max_snapshots": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 20 },
+            "max_age_days": { "type": "integer", "minimum": 1, "maximum": 365, "default": 14 },
+            "file_mode_octal": {
+              "type": "string",
+              "enum": ["0400", "0440", "0600", "0640"],
+              "default": "0440"
+            }
+          }
+        },
+        "config_allowlists": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unknown_plugin_mode", "core_path_allowlist", "adapter_registry"],
+          "properties": {
+            "unknown_plugin_mode": { "const": "default_deny" },
+            "core_path_allowlist": {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "expected_type"],
+                "properties": {
+                  "path": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z][A-Za-z0-9_.*-]*$" },
+                  "expected_type": { "type": "string", "enum": ["boolean", "number", "string", "enum", "array", "object"] },
+                  "allowed_values": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": { "type": ["string", "number", "boolean"] }
+                  }
+                }
+              }
+            },
+            "adapter_registry": {
+              "type": "array",
+              "maxItems": 128,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["package_name", "version_range", "adapter_id", "enabled"],
+                "properties": {
+                  "package_name": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+                  "version_range": { "$ref": "common.schema.json#/$defs/SemVerRange" },
+                  "adapter_id": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                  "enabled": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        "x_extensions": {
+          "type": "object",
+          "description": "Explicitly namespaced extension slot reserved for non-security-relevant future metadata.",
+          "propertyNames": { "pattern": "^x_[a-z0-9_]{1,48}$" },
+          "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+        }
+      }
+    },
+    "McpServerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "config_kind", "mode", "allow_live_mode", "host", "port", "auth", "snapshot_reader"],
+      "properties": {
+        "schema_version": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+        "config_kind": { "const": "mcp_server" },
+        "mode": {
+          "type": "string",
+          "enum": ["snapshot", "live"],
+          "default": "snapshot"
+        },
+        "allow_live_mode": {
+          "type": "boolean",
+          "default": false
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "default": "127.0.0.1"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 8765
+        },
+        "auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["api_key_env", "min_key_length", "fail_closed"],
+          "properties": {
+            "api_key_env": { "const": "INSPECTOR_API_KEY" },
+            "min_key_length": { "type": "integer", "minimum": 24, "maximum": 256, "default": 24 },
+            "fail_closed": { "const": true }
+          }
+        },
+        "snapshot_reader": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["snapshot_dir", "max_response_chars", "reject_corrupted"],
+          "properties": {
+            "snapshot_dir": { "$ref": "#/$defs/HostPathString" },
+            "max_response_chars": { "type": "integer", "minimum": 500, "maximum": 24000, "default": 12000 },
+            "reject_corrupted": { "const": true }
+          }
+        },
+        "live_target_config_path": {
+          "$ref": "#/$defs/HostPathString"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "mode": { "const": "live" } },
+            "required": ["mode"]
+          },
+          "then": {
+            "properties": {
+              "allow_live_mode": { "const": true },
+              "host": { "enum": ["127.0.0.1", "::1"] }
+            },
+            "required": ["live_target_config_path"]
+          }
+        },
+        {
+          "if": {
+            "properties": { "mode": { "const": "snapshot" } },
+            "required": ["mode"]
+          },
+          "then": {
+            "not": { "required": ["live_target_config_path"] }
+          }
+        }
+      ]
+    }
+  }
+}

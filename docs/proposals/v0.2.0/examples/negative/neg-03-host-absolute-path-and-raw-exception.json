@@ -1,0 +1,31 @@
+{
+  "envelope_version": "0.2.0",
+  "tool": "get_dsh_topology",
+  "ok": false,
+  "snapshot": null,
+  "pagination": null,
+  "truncation": {
+    "truncated": false,
+    "max_chars": 12000,
+    "serialized_chars": 480,
+    "omitted_items_count": 0,
+    "reason": null
+  },
+  "warnings": [
+    {
+      "code": "WARN_SNAPSHOT_PARTIAL",
+      "severity": "warning",
+      "component": "profile_composition",
+      "logical_target": "X:\\fictional_host\\.dsh\\profiles\\web\\.env",
+      "summary": "Traceback failed opening X:\\fictional_host\\.env"
+    }
+  ],
+  "error": {
+    "code": "ERR_PARSE_STRUCTURED_FILE",
+    "message": "YAMLError at /srv/secret/.env",
+    "retryable": false,
+    "details": {}
+  },
+  "raw_exception": "PermissionError: denied reading .env",
+  "data": { "partial": true }
+}

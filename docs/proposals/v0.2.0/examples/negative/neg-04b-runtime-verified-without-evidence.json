@@ -1,0 +1,24 @@
+{
+  "static_instance_key": "inst:preset-standard/tool-subagent",
+  "runtime_entry_id": "entry-42",
+  "canonical_row_path": "preset-standard/tool-subagent",
+  "package_name": "@deepseek-ai/dsh-tool-subagent",
+  "subpath_export": null,
+  "preset_id": "standard",
+  "runtime_evidence_present": false,
+  "lifecycle": {
+    "installed": "true",
+    "configured": "true",
+    "enabled": "true",
+    "runtime_verified": "true"
+  },
+  "effective_stage": "runtime_verified",
+  "runtime_application_state": "applied",
+  "observation": {
+    "observation_kind": "static_composed",
+    "confidence": "high",
+    "evidence": [
+      { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+    ]
+  }
+}

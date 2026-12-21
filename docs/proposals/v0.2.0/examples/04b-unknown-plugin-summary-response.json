@@ -1,0 +1,121 @@
+{
+  "envelope_version": "0.2.0",
+  "tool": "get_plugin_summary",
+  "ok": true,
+  "snapshot": {
+    "snapshot_id": "snap_20261221T122000Z_998877665544",
+    "collected_at": "2026-12-21T12:20:00Z",
+    "age_seconds": 120,
+    "freshness": "fresh",
+    "completeness": "partial",
+    "mode": "snapshot",
+    "last_refresh_attempt": {
+      "attempted_at": "2026-12-21T12:20:00Z",
+      "outcome": "partial_saved",
+      "error_codes": []
+    }
+  },
+  "pagination": null,
+  "truncation": {
+    "truncated": false,
+    "max_chars": 12000,
+    "serialized_chars": 2889,
+    "omitted_items_count": 0,
+    "reason": null
+  },
+  "warnings": [
+    {
+      "code": "WARN_UNKNOWN_PLUGIN_DEFAULT_DENY",
+      "severity": "warning",
+      "component": "bundles_and_packages",
+      "logical_target": "@fictional-vendor/opaque-connector",
+      "summary": "No dedicated adapter registered; config fields withheld under default-deny policy."
+    },
+    {
+      "code": "WARN_VERSION_EXEMPTION_ACTIVE",
+      "severity": "warning",
+      "component": "profile_composition",
+      "logical_target": "@fictional-vendor/opaque-connector",
+      "summary": "Exact-version compatibility exemption is active for DSH 0.2.2-rc.1."
+    }
+  ],
+  "error": null,
+  "data": {
+    "package": {
+      "package_key": "@fictional-vendor/opaque-connector@0.9.3#profile_installed",
+      "package_name": "@fictional-vendor/opaque-connector",
+      "version": "0.9.3",
+      "resolution_origin": "profile_installed",
+      "declarer": "profile",
+      "location": { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-vendor/opaque-connector" },
+      "is_bundle": true,
+      "adapter_support": "unknown_default_deny",
+      "manifest": {
+        "manifest_kind": "package_json",
+        "bundle_patches": ["cordis.patch.yml"],
+        "supported_platforms": ["darwin", "linux"],
+        "exports_map": [{ "subpath": ".", "export_kind": "entry" }],
+        "engines_dsh": "^0.2.0",
+        "engines_node": ">=22.0.0",
+        "npm_dependencies": {
+          "dependencies": {},
+          "peer_dependencies": {},
+          "optional_dependencies": {}
+        },
+        "version_compatibility": {
+          "status": "exempted",
+          "checked_against_dsh_version": "0.2.2-rc.1",
+          "exempted": true,
+          "unmet_requirements": []
+        },
+        "locale_meta": {
+          "availability": "empty",
+          "title": null,
+          "description": null,
+          "detail_doc_declared": false
+        },
+        "static_exports": {
+          "availability": "present",
+          "symbols": [{ "name": "apply", "kind": "apply" }],
+          "runtime_registrations_status": "runtime_only"
+        },
+        "readme_meta": {
+          "present": true,
+          "byte_length": 4096,
+          "excerpt_policy": "disabled_by_default"
+        }
+      }
+    },
+    "mounted_instances": [
+      {
+        "static_instance_key": "inst:opaque-connector",
+        "runtime_entry_id": null,
+        "canonical_row_path": "opaque-connector",
+        "package_name": "@fictional-vendor/opaque-connector",
+        "subpath_export": null,
+        "preset_id": null,
+        "runtime_evidence_present": false,
+        "lifecycle": {
+          "installed": "true",
+          "configured": "true",
+          "enabled": "true",
+          "runtime_verified": "unknown"
+        },
+        "effective_stage": "enabled",
+        "runtime_application_state": "unknown",
+        "observation": {
+          "observation_kind": "static_composed",
+          "confidence": "medium",
+          "evidence": [
+            { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-vendor/opaque-connector/cordis.patch.yml" }
+          ]
+        }
+      }
+    ],
+    "readme_excerpt": {
+      "availability": "redacted_by_policy",
+      "content": null
+    },
+    "runtime_registrations_status": "runtime_only"
+  }
+}

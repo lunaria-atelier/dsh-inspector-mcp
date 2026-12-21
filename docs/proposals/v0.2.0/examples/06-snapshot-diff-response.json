@@ -1,0 +1,126 @@
+{
+  "envelope_version": "0.2.0",
+  "tool": "compare_snapshots",
+  "ok": true,
+  "snapshot": {
+    "snapshot_id": "snap_20261221T120000Z_a1b2c3d4e5f6",
+    "collected_at": "2026-12-21T12:00:00Z",
+    "age_seconds": 60,
+    "freshness": "fresh",
+    "completeness": "full",
+    "mode": "snapshot",
+    "last_refresh_attempt": {
+      "attempted_at": "2026-12-21T12:00:00Z",
+      "outcome": "succeeded",
+      "error_codes": []
+    }
+  },
+  "pagination": null,
+  "truncation": {
+    "truncated": false,
+    "max_chars": 12000,
+    "serialized_chars": 2542,
+    "omitted_items_count": 0,
+    "reason": null
+  },
+  "warnings": [],
+  "error": null,
+  "data": {
+    "base_snapshot_id": "snap_20261221T110000Z_001122334455",
+    "target_snapshot_id": "snap_20261221T120000Z_a1b2c3d4e5f6",
+    "base_collected_at": "2026-12-21T11:00:00Z",
+    "target_collected_at": "2026-12-21T12:00:00Z",
+    "identical_fingerprint": false,
+    "summary_counts": {
+      "bundles_changed": 3,
+      "packages_changed": 2,
+      "loader_rows_changed": 2,
+      "presets_changed": 1,
+      "dependencies_changed": 1,
+      "prompt_entries_changed": 1,
+      "newly_incompatible_packages": 1
+    },
+    "version_diff": {
+      "dsh_version_from": "0.2.1",
+      "dsh_version_to": "0.2.2-rc.1",
+      "dsh_version_changed": true,
+      "newly_incompatible": [
+        {
+          "package_name": "@fictional-vendor/legacy-pack",
+          "engines_dsh": "^0.1.0"
+        }
+      ],
+      "resolved_incompatible": []
+    },
+    "bundle_diff": {
+      "added": ["@local/fictional-review-preset"],
+      "removed": [],
+      "reordered": [
+        {
+          "bundle_name": "@fictional-org/dsh-diagram-helper",
+          "order_from": 3,
+          "order_to": 2
+        }
+      ],
+      "origin_or_version_changed": [
+        {
+          "bundle_name": "@deepseek-ai/dsh-web-app",
+          "origin_from": "shipped",
+          "origin_to": "shipped",
+          "version_from": "0.2.1",
+          "version_to": "0.2.2-rc.1"
+        }
+      ]
+    },
+    "loader_row_diff": {
+      "added": ["preset-review-fictional"],
+      "removed": [],
+      "state_changed": [
+        {
+          "canonical_row_path": "fictional-diagram-tools",
+          "enabled_from": "true",
+          "enabled_to": "conditional_js"
+        }
+      ],
+      "override_changed": [
+        {
+          "canonical_row_path": "fictional-diagram-tools",
+          "winning_layer_from": "bundle:@fictional-org/dsh-diagram-helper",
+          "winning_layer_to": "profile:web:cordis.patch.yml",
+          "changed_allowlisted_keys": ["format", "max_tokens"]
+        }
+      ]
+    },
+    "preset_diff": {
+      "added": ["review-fictional"],
+      "removed": [],
+      "policy_changed": [
+        {
+          "preset_id": "standard",
+          "denied_global_tools_added": ["legacy_shell_v1"],
+          "denied_global_tools_removed": [],
+          "scoped_plugins_added": ["preset-standard/tool-subagent-fork"],
+          "scoped_plugins_removed": []
+        }
+      ]
+    },
+    "dependency_diff": {
+      "cordis_services_added": [
+        {
+          "row_path": "fictional-diagram-tools",
+          "service_name": "systemPrompt",
+          "direction": "inject_required"
+        }
+      ],
+      "cordis_services_removed": [],
+      "npm_edges_added_count": 2,
+      "npm_edges_removed_count": 0
+    },
+    "prompt_diff": {
+      "sections_added": ["fictional:diagram-guidance"],
+      "sections_removed": [],
+      "contexts_added": [],
+      "contexts_removed": []
+    }
+  }
+}

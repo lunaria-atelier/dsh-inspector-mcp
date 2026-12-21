@@ -1,0 +1,7 @@
+{
+  "$kind": "cordis_js_expression",
+  "expression_class": "context_check",
+  "raw_exposed": true,
+  "byte_length": 34,
+  "sha256_prefix": "abcdef012345"
+}
