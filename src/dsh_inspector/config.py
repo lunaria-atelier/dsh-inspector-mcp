@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+
+import yaml
+from pydantic import ValidationError
+
+from dsh_inspector.contracts.config_models import (
+    CollectorProfileConfig,
+    McpServerConfig,
+)
 
 PromptMode = Literal["metadata", "summary"]
 VALID_PROMPT_MODES: tuple[PromptMode, ...] = ("metadata", "summary")
@@ -14,6 +23,10 @@ DEFAULT_MAX_RESPONSE_CHARS = 12_000
 
 class ConfigError(ValueError):
     """Raised when runtime configuration is missing, unsafe, or invalid."""
+
+
+class LegacyConfigMigrationError(ConfigError):
+    """Raised when a v0.1.0 configuration file is supplied to a v0.2.0 loader."""
 
 
 def _is_within(path: Path, root: Path) -> bool:
@@ -248,3 +261,89 @@ class InspectorConfig:
             raise ConfigError(
                 "INSPECTOR_API_KEY is required and cannot be empty (fail-closed)."
             )
+
+
+def _load_structured_config_mapping(path: Path) -> dict[str, Any]:
+    """Safely load a YAML or JSON mapping without executing tags or mutating disk."""
+    if not path.exists() or not path.is_file():
+        raise ConfigError(f"Configuration file not found: {path.name}")
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+        data = yaml.safe_load(raw_text)
+    except Exception:
+        raise ConfigError("Failed to parse configuration file as valid YAML/JSON.") from None
+    if not isinstance(data, dict):
+        raise ConfigError("Configuration root must be a mapping object.")
+    return data
+
+
+def _detect_legacy_v1_config(raw: dict[str, Any]) -> None:
+    """Detect v0.1.0 single-profile configs and fail closed with migration guidance."""
+    schema_ver = raw.get("schema_version")
+    legacy_keys = {"core_configs", "plugins", "prompt_pipeline", "runtime"}
+    if schema_ver == "1.0" or ("config_kind" not in raw and any(k in raw for k in legacy_keys)):
+        raise LegacyConfigMigrationError(
+            "Detected legacy v0.1.0 configuration (schema_version '1.0' or unsplit profile keys). "
+            "v0.2.0 requires splitting into 'collector_profile' and 'mcp_server' configs "
+            "(schema_version: '0.2.0'). Original file was not modified."
+        )
+
+
+def _summarize_validation_errors(exc: ValidationError, label: str) -> str:
+    """Format Pydantic validation errors safely without echoing sensitive input values."""
+    parts: list[str] = []
+    for err in exc.errors()[:8]:
+        loc = ".".join(str(p) for p in err.get("loc", ())) or "<root>"
+        err_type = err.get("type", "validation_error")
+        parts.append(f"{loc} ({err_type})")
+    suffix = " ..." if len(exc.errors()) > 8 else ""
+    return f"Invalid {label} configuration: {', '.join(parts)}{suffix}"
+
+
+def load_collector_profile_config(path: Path) -> CollectorProfileConfig:
+    """Load and strictly validate a v0.2.0 CollectorProfileConfig (YAML or JSON)."""
+    raw = _load_structured_config_mapping(path)
+    _detect_legacy_v1_config(raw)
+    try:
+        return CollectorProfileConfig.model_validate(raw)
+    except ValidationError as exc:
+        raise ConfigError(_summarize_validation_errors(exc, "collector_profile")) from None
+
+
+def resolve_server_api_key(
+    config: McpServerConfig,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve and validate INSPECTOR_API_KEY against McpServerConfig auth policy."""
+    env = os.environ if environ is None else environ
+    env_name = config.auth.api_key_env
+    raw_token = env.get(env_name)
+    token = raw_token.strip() if isinstance(raw_token, str) else ""
+    if not token:
+        raise ConfigError(
+            f"{env_name} is required and cannot be empty (fail-closed)."
+        )
+    if len(token) < config.auth.min_key_length:
+        raise ConfigError(
+            f"{env_name} length must be >= {config.auth.min_key_length} characters (fail-closed)."
+        )
+    return token
+
+
+def load_mcp_server_config(
+    path: Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    require_api_key: bool = False,
+) -> McpServerConfig:
+    """Load and strictly validate a v0.2.0 McpServerConfig (YAML or JSON)."""
+    raw = _load_structured_config_mapping(path)
+    _detect_legacy_v1_config(raw)
+    try:
+        cfg = McpServerConfig.model_validate(raw)
+    except ValidationError as exc:
+        raise ConfigError(_summarize_validation_errors(exc, "mcp_server")) from None
+    if require_api_key:
+        resolve_server_api_key(cfg, environ=environ)
+    return cfg
