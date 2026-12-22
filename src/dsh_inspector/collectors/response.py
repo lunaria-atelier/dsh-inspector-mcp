@@ -64,12 +64,16 @@ def build_envelope(
         if len(_serialize(envelope)) <= max_chars:
             return envelope
 
-    # Pass 2: hard preview fallback guaranteeing serialized size <= max_chars.
-    raw_preview = _serialize(data)
-    envelope["data"] = {"_truncated_json_preview": ""}
-    overhead = len(_serialize(envelope))
-    budget = max(0, max_chars - overhead - 32)
-    envelope["data"] = {
-        "_truncated_json_preview": raw_preview[:budget] + ("" if len(raw_preview) <= budget else "...")
+    # Pass 2: fixed structured notice guaranteeing valid JSON within max_chars without string slicing.
+    fallback_data = {
+        "truncated_notice": (
+            "Response exceeded character limit after structural shrinking; "
+            "narrow 'scope' or reduce 'lines'."
+        )
     }
+    envelope["data"] = fallback_data
+    if len(_serialize(envelope)) > max_chars:
+        envelope["warnings"] = [truncation_msg]
+    if len(_serialize(envelope)) > max_chars:
+        envelope["data"] = {"truncated_notice": "Response exceeded character limit."}
     return envelope
