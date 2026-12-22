@@ -148,7 +148,7 @@
             "properties": {
               "layer_id": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
               "layer_order": { "type": "integer", "minimum": 0 },
-              "layer_kind": { "type": "string", "enum": ["root_cordis_yml", "bundle_patch", "profile_patch", "home_patch", "cli_overlay"] },
+              "layer_kind": { "type": "string", "enum": ["root_cordis_yml", "bundle_patch", "profile_patch", "cli_overlay"] },
               "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" }
             }
           }

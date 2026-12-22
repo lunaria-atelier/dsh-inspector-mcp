@@ -88,6 +88,16 @@ NEGATIVE_TARGETS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         f"{BASE_URI}/profile-and-config.schema.json#/$defs/McpServerConfig",
         ("extra_blacklists", "True was expected", "127.0.0.1", "live_target_config_path"),
     ),
+    (
+        "neg-06-dsh-home-private-and-backup-paths.json",
+        f"{BASE_URI}/architecture-snapshot.schema.json#/$defs/ComponentStatusRecord",
+        (".credentials.yaml", "vendor-cookie.txt", "wake-schedule.json", "cordis.patch.yml.bak", ".plugin-manager"),
+    ),
+    (
+        "neg-07-dsh-home-prompt-body-leak.json",
+        f"{BASE_URI}/architecture-snapshot.schema.json#/$defs/PromptPipelineSection",
+        ("is not of type 'null'", "preset_id", "char_count_estimate", "summary_excerpt"),
+    ),
 )
 
 MCP_RESPONSE_FILES: frozenset[str] = frozenset(

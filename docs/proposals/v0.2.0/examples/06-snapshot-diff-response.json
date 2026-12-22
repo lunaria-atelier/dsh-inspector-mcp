@@ -19,7 +19,7 @@
   "truncation": {
     "truncated": false,
     "max_chars": 12000,
-    "serialized_chars": 2542,
+    "serialized_chars": 2892,
     "omitted_items_count": 0,
     "reason": null
   },
@@ -97,8 +97,11 @@
       "policy_changed": [
         {
           "preset_id": "standard",
+          "mounted_tools_added": ["preset-standard/tool-subagent-fork"],
+          "mounted_tools_removed": [],
           "denied_global_tools_added": ["legacy_shell_v1"],
           "denied_global_tools_removed": [],
+          "shadowed_tools_changed": ["fictional_kb_search"],
           "scoped_plugins_added": ["preset-standard/tool-subagent-fork"],
           "scoped_plugins_removed": []
         }
@@ -109,6 +112,13 @@
         {
           "row_path": "fictional-diagram-tools",
           "service_name": "systemPrompt",
+          "plane": "host",
+          "direction": "inject_required"
+        },
+        {
+          "row_path": "fictional-diagram-tools",
+          "service_name": "@deepseek-ai/dsh-client-ui-conversation",
+          "plane": "client",
           "direction": "inject_required"
         }
       ],
@@ -120,7 +130,8 @@
       "sections_added": ["fictional:diagram-guidance"],
       "sections_removed": [],
       "contexts_added": [],
-      "contexts_removed": []
+      "contexts_removed": [],
+      "scope_strips_or_shadows_changed": ["harness:identity"]
     }
   }
 }

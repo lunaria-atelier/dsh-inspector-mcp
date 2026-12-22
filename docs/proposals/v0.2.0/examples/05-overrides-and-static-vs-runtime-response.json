@@ -26,7 +26,7 @@
   "truncation": {
     "truncated": false,
     "max_chars": 12000,
-    "serialized_chars": 3109,
+    "serialized_chars": 3358,
     "omitted_items_count": 0,
     "reason": null
   },
@@ -128,11 +128,21 @@
         "whole_config_overridden": true,
         "tool_policy": {
           "availability": "present",
+          "mounted_tool_rows": [
+            {
+              "canonical_row_path": "preset-standard/tool-pwsh",
+              "module_specifier": "@deepseek-ai/dsh-tool-pwsh",
+              "enabled_state": "conditional_js",
+              "disabled_subcapabilities": []
+            }
+          ],
           "denied_global_tools": ["legacy_shell_v1"],
           "allowed_global_tools": [],
+          "evidence_source": "preset_config",
+          "restriction_enforcement": "runtime_only",
+          "shadowed_tools": [],
           "include_sources": [],
-          "tool_order": ["<unlisted-tools>"],
-          "disabled_subcapabilities": []
+          "tool_order": ["<unlisted-tools>"]
         }
       }
     ]

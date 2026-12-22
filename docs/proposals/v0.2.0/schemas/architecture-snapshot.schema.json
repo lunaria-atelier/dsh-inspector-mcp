@@ -297,9 +297,7 @@
         "skipped_bundles",
         "root_cordis_yml_state",
         "has_profile_patch",
-        "has_home_patch",
-        "compatibility_exemptions",
-        "plugin_manager_state",
+        "plugin_manager_dir",
         "observation"
       ],
       "properties": {
@@ -339,43 +337,14 @@
           "enum": ["empty_anchor", "non_empty_writeback", "missing", "unreadable"]
         },
         "has_profile_patch": { "type": "boolean" },
-        "has_home_patch": { "type": "boolean" },
-        "compatibility_exemptions": {
-          "type": "array",
-          "maxItems": 128,
-          "description": "Parsed from $DSH_PROFILE/compatibility.json without exposing absolute paths.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["package_name", "package_version", "allowed_dsh_versions"],
-            "properties": {
-              "package_name": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
-              "package_version": { "$ref": "common.schema.json#/$defs/SemVerString" },
-              "allowed_dsh_versions": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 16,
-                "items": { "$ref": "common.schema.json#/$defs/SemVerString" }
-              }
-            }
-          }
-        },
-        "plugin_manager_state": {
+        "plugin_manager_dir": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["availability", "has_run_state", "pnpm_logs_policy"],
+          "description": "Presence indicator only; .plugin-manager/** (including connection and pnpm logs) is hardcoded blacklisted.",
+          "required": ["present", "logs_policy"],
           "properties": {
-            "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
-            "has_run_state": { "type": ["boolean", "null"] },
-            "last_operation_phase": {
-              "type": ["string", "null"],
-              "enum": ["started", "settled", "unknown", null]
-            },
-            "last_operation_reason": {
-              "type": ["string", "null"],
-              "enum": ["plugin", "bundle", "install", "remove", null]
-            },
-            "pnpm_logs_policy": { "const": "hardcoded_blacklisted" }
+            "present": { "type": "boolean" },
+            "logs_policy": { "const": "hardcoded_blacklisted" }
           }
         },
         "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
@@ -445,6 +414,7 @@
       "required": [
         "manifest_kind",
         "bundle_patches",
+        "client_extension",
         "supported_platforms",
         "exports_map",
         "engines_dsh",
@@ -464,6 +434,31 @@
           "type": "array",
           "maxItems": 16,
           "items": { "$ref": "common.schema.json#/$defs/SafeRelativePosixPath" }
+        },
+        "client_extension": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Static declaration from package.json#dsh.client (Web/Client-side Cordis service dependencies).",
+              "required": ["platform", "inject"],
+              "properties": {
+                "platform": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                "immediately": { "type": ["boolean", "null"] },
+                "inject": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+                },
+                "external": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+                }
+              }
+            },
+            { "type": "null" }
+          ]
         },
         "supported_platforms": {
           "type": "array",
@@ -514,11 +509,11 @@
         "version_compatibility": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["status", "checked_against_dsh_version", "exempted", "unmet_requirements"],
+          "required": ["status", "checked_against_dsh_version", "unmet_requirements"],
           "properties": {
             "status": {
               "type": "string",
-              "enum": ["compatible", "incompatible", "exempted", "unconstrained", "unknown"]
+              "enum": ["compatible", "incompatible", "unconstrained", "unknown"]
             },
             "checked_against_dsh_version": {
               "oneOf": [
@@ -526,7 +521,6 @@
                 { "type": "null" }
               ]
             },
-            "exempted": { "type": "boolean" },
             "unmet_requirements": {
               "type": "array",
               "maxItems": 16,
@@ -647,7 +641,7 @@
         "layer_order": { "type": "integer", "minimum": 0 },
         "layer_kind": {
           "type": "string",
-          "enum": ["root_cordis_yml", "bundle_patch", "profile_patch", "home_patch", "cli_overlay"]
+          "enum": ["root_cordis_yml", "bundle_patch", "profile_patch", "cli_overlay"]
         },
         "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
         "source_ref": {
@@ -938,25 +932,82 @@
     "PresetToolPolicy": {
       "type": "object",
       "additionalProperties": false,
+      "description": "3-layer preset tool governance: (1) static mounted_tool_rows, (2) ctx.tools.restrict allow/deny declarations with evidence_source, (3) preset-scoped shadowed_tools.",
       "required": [
         "availability",
+        "mounted_tool_rows",
         "denied_global_tools",
         "allowed_global_tools",
+        "evidence_source",
+        "restriction_enforcement",
+        "shadowed_tools",
         "include_sources",
-        "tool_order",
-        "disabled_subcapabilities"
+        "tool_order"
       ],
       "properties": {
         "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+        "mounted_tool_rows": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["canonical_row_path", "module_specifier", "enabled_state", "disabled_subcapabilities"],
+            "properties": {
+              "canonical_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "module_specifier": { "type": "string", "maxLength": 256 },
+              "enabled_state": {
+                "type": "string",
+                "enum": ["true", "false", "conditional_js", "unknown"]
+              },
+              "disabled_subcapabilities": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+              }
+            }
+          }
+        },
         "denied_global_tools": {
           "type": "array",
           "maxItems": 128,
-          "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+          "items": { "$ref": "common.schema.json#/$defs/ToolPatternIdentifier" }
         },
         "allowed_global_tools": {
           "type": "array",
           "maxItems": 128,
-          "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+          "items": { "$ref": "common.schema.json#/$defs/ToolPatternIdentifier" }
+        },
+        "evidence_source": {
+          "type": "string",
+          "enum": ["preset_config", "plugin_static_ast", "plugin_runtime", "none", "unknown"]
+        },
+        "restriction_enforcement": {
+          "type": "string",
+          "enum": ["static_mount_only", "runtime_only", "runtime_verified"]
+        },
+        "shadowed_tools": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tool_name", "shadowing_row_path", "evidence_source", "override_summary"],
+            "properties": {
+              "tool_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+              "shadowing_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "evidence_source": {
+                "type": "string",
+                "enum": ["preset_config", "plugin_static_ast", "plugin_runtime", "unknown"]
+              },
+              "override_summary": {
+                "oneOf": [
+                  { "$ref": "common.schema.json#/$defs/SafeSummaryText" },
+                  { "type": "null" }
+                ]
+              }
+            }
+          }
         },
         "include_sources": {
           "type": "array",
@@ -967,19 +1018,6 @@
           "type": "array",
           "maxItems": 128,
           "items": { "type": "string", "minLength": 1, "maxLength": 128 }
-        },
-        "disabled_subcapabilities": {
-          "type": "array",
-          "maxItems": 64,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["row_path", "capability"],
-            "properties": {
-              "row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
-              "capability": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
-            }
-          }
         }
       }
     },
@@ -1012,23 +1050,60 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["row_path", "service_name", "direction", "source", "observation"],
+            "required": ["row_path", "service_name", "plane", "direction", "source", "observation"],
             "properties": {
               "row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
               "service_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+              "plane": {
+                "type": "string",
+                "enum": ["host", "client"]
+              },
               "direction": {
                 "type": "string",
                 "enum": ["inject_required", "inject_optional", "provides", "isolates"]
               },
               "source": {
                 "type": "string",
-                "enum": ["patch_inject", "static_export_inject", "isolate_declaration", "runtime_inspect"]
+                "enum": [
+                  "patch_inject",
+                  "static_export_inject",
+                  "manifest_client_inject",
+                  "isolate_declaration",
+                  "runtime_inspect"
+                ]
               },
               "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
             }
           }
         },
         "runtime_service_graph_availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" }
+      }
+    },
+    "PromptScopeStripRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preset_id", "actor_row_path", "mechanism"],
+      "properties": {
+        "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" },
+        "actor_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "assemble_waterfall_strip",
+            "suppress_runtime_context",
+            "complete_section_supersede",
+            "config_declared_strip"
+          ]
+        }
+      }
+    },
+    "PromptScopeShadowRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preset_id", "actor_row_path"],
+      "properties": {
+        "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" },
+        "actor_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" }
       }
     },
     "PromptPipelineSection": {
@@ -1084,10 +1159,14 @@
             "required": [
               "section_name",
               "owner_row_path",
+              "scope_level",
               "preset_id",
+              "data_origin",
               "declared_order",
               "is_complete_override",
               "is_dynamic_provider",
+              "stripped_by",
+              "shadowed_by",
               "char_count_estimate",
               "token_estimate",
               "observation"
@@ -1095,15 +1174,39 @@
             "properties": {
               "section_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
               "owner_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "scope_level": {
+                "type": "string",
+                "enum": ["global", "preset"]
+              },
               "preset_id": {
                 "oneOf": [
                   { "$ref": "common.schema.json#/$defs/PresetId" },
                   { "type": "null" }
                 ]
               },
+              "data_origin": {
+                "type": "string",
+                "enum": [
+                  "builtin_constant",
+                  "inline_patch_config",
+                  "bundle_static_code",
+                  "dsh_home_private_unreadable",
+                  "dynamic_runtime"
+                ]
+              },
               "declared_order": { "type": ["number", "null"] },
               "is_complete_override": { "type": ["boolean", "null"] },
               "is_dynamic_provider": { "type": ["boolean", "null"] },
+              "stripped_by": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "$ref": "#/$defs/PromptScopeStripRef" }
+              },
+              "shadowed_by": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "$ref": "#/$defs/PromptScopeShadowRef" }
+              },
               "char_count_estimate": { "type": ["integer", "null"], "minimum": 0 },
               "token_estimate": { "type": ["integer", "null"], "minimum": 0 },
               "summary_excerpt": {
@@ -1113,7 +1216,40 @@
                 ]
               },
               "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
-            }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": { "scope_level": { "const": "global" } },
+                  "required": ["scope_level"]
+                },
+                "then": {
+                  "properties": { "preset_id": { "type": "null" } }
+                }
+              },
+              {
+                "if": {
+                  "properties": { "scope_level": { "const": "preset" } },
+                  "required": ["scope_level"]
+                },
+                "then": {
+                  "properties": { "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" } }
+                }
+              },
+              {
+                "if": {
+                  "properties": { "data_origin": { "const": "dsh_home_private_unreadable" } },
+                  "required": ["data_origin"]
+                },
+                "then": {
+                  "properties": {
+                    "char_count_estimate": { "type": "null" },
+                    "token_estimate": { "type": "null" },
+                    "summary_excerpt": { "type": "null" }
+                  }
+                }
+              }
+            ]
           }
         },
         "contexts": {
@@ -1122,14 +1258,64 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["context_name", "owner_row_path", "declared_order", "required", "observation"],
+            "required": [
+              "context_name",
+              "owner_row_path",
+              "scope_level",
+              "preset_id",
+              "declared_order",
+              "required",
+              "stripped_by",
+              "shadowed_by",
+              "observation"
+            ],
             "properties": {
               "context_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
               "owner_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "scope_level": {
+                "type": "string",
+                "enum": ["global", "preset"]
+              },
+              "preset_id": {
+                "oneOf": [
+                  { "$ref": "common.schema.json#/$defs/PresetId" },
+                  { "type": "null" }
+                ]
+              },
               "declared_order": { "type": ["number", "null"] },
               "required": { "type": ["boolean", "null"] },
+              "stripped_by": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "$ref": "#/$defs/PromptScopeStripRef" }
+              },
+              "shadowed_by": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "$ref": "#/$defs/PromptScopeShadowRef" }
+              },
               "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
-            }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": { "scope_level": { "const": "global" } },
+                  "required": ["scope_level"]
+                },
+                "then": {
+                  "properties": { "preset_id": { "type": "null" } }
+                }
+              },
+              {
+                "if": {
+                  "properties": { "scope_level": { "const": "preset" } },
+                  "required": ["scope_level"]
+                },
+                "then": {
+                  "properties": { "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" } }
+                }
+              }
+            ]
           }
         },
         "variables": {
@@ -1177,6 +1363,7 @@
         "schedules_and_heartbeats": {
           "type": "object",
           "additionalProperties": false,
+          "description": "Reserved for v0.3.0 scheduler adapter (e.g., dsh-proactive v2 alarms/config/state metadata). Prompt text fields are unconditionally redacted_by_policy.",
           "required": ["availability", "uncollected_reason", "items"],
           "properties": {
             "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
@@ -1186,30 +1373,80 @@
                 { "type": "null" }
               ]
             },
+            "scheduler_config_summary": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "enabled",
+                    "max_deliveries_per_day",
+                    "quiet_hours_configured",
+                    "time_zone",
+                    "silent_wake_compaction",
+                    "daily_delivered_count",
+                    "default_prompt_policy"
+                  ],
+                  "properties": {
+                    "enabled": { "type": ["boolean", "null"] },
+                    "max_deliveries_per_day": { "type": ["integer", "null"], "minimum": 0 },
+                    "quiet_hours_configured": { "type": ["boolean", "null"] },
+                    "time_zone": { "type": ["string", "null"], "maxLength": 64 },
+                    "silent_wake_compaction": { "type": ["boolean", "null"] },
+                    "daily_delivered_count": { "type": ["integer", "null"], "minimum": 0 },
+                    "default_prompt_policy": { "const": "redacted_by_policy" }
+                  }
+                },
+                { "type": "null" }
+              ]
+            },
             "items": {
               "type": "array",
               "maxItems": 64,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["job_id", "kind", "enabled", "last_run_at", "last_status", "observation"],
+                "required": [
+                  "job_id",
+                  "kind",
+                  "enabled",
+                  "status",
+                  "next_due_at",
+                  "last_run_at",
+                  "run_count",
+                  "prompt_payload_policy",
+                  "observation"
+                ],
                 "properties": {
                   "job_id": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
                   "kind": {
                     "type": "string",
-                    "enum": ["heartbeat", "cron", "one_shot", "interval", "unknown"]
+                    "enum": ["cron", "one_shot", "interval", "heartbeat", "unknown"]
                   },
                   "enabled": { "type": ["boolean", "null"] },
+                  "trigger_expr": { "type": ["string", "null"], "maxLength": 128 },
+                  "jitter_seconds": { "type": ["integer", "null"], "minimum": 0 },
+                  "respect_quiet_hours": { "type": ["boolean", "null"] },
+                  "time_zone": { "type": ["string", "null"], "maxLength": 64 },
+                  "status": {
+                    "type": "string",
+                    "enum": ["scheduled", "overdue", "in-flight", "completed", "ok", "error", "unknown"]
+                  },
+                  "next_due_at": {
+                    "oneOf": [
+                      { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
+                      { "type": "null" }
+                    ]
+                  },
                   "last_run_at": {
                     "oneOf": [
                       { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
                       { "type": "null" }
                     ]
                   },
-                  "last_status": {
-                    "type": "string",
-                    "enum": ["ok", "error", "skipped_quiet_hours", "budget_limited", "unknown"]
-                  },
+                  "run_count": { "type": ["integer", "null"], "minimum": 0 },
+                  "target_mode": { "type": ["string", "null"], "maxLength": 64 },
+                  "prompt_payload_policy": { "const": "redacted_by_policy" },
                   "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
                 }
               }
@@ -1254,7 +1491,7 @@
     "ProcessRecord": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Strict P0-3 projection: MUST NOT contain argv, command line hints, or environment variables.",
+      "description": "Strict P0-3 projection: MUST NOT contain argv, command line hints, or environment variables. service_unit holds only the operator-mapped safe logical alias, never raw owner-identifying daemon labels.",
       "required": ["pid", "process_name", "service_unit", "uptime_seconds", "rss_mb", "identity_confidence"],
       "properties": {
         "pid": { "type": "integer", "minimum": 1 },
@@ -1269,7 +1506,7 @@
         "rss_mb": { "type": ["number", "null"], "minimum": 0 },
         "identity_confidence": {
           "type": "string",
-          "enum": ["pid_file_verified", "service_unit_verified", "unverifiable"]
+          "enum": ["launchd_label_verified", "systemd_unit_verified", "pid_file_verified", "unverifiable"]
         }
       }
     },

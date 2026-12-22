@@ -1,8 +1,8 @@
 # dsh-inspector-mcp v0.2.0 Schema 设计提案
 
 > [!IMPORTANT]
-> **当前状态：`Pending Domain Review`（仅详细设计阶段，未修改任何现有生产运行时代码）**
-> 本目录为提交给 Ruriko（`@Ruriko-dev`）及项目维护者评审的 **v0.2.0 架构契约与 Schema 提案**。在 Schema Freeze 正式批准前，所有机器可读 Schema、示例与安全边界说明均属待评审设计契约，不代表已在 `src/dsh_inspector/` 中实现或完成实机验证。
+> **当前状态：`Pending Final Schema Freeze Confirmation`（Revision 2 — 已合入 `@Ruriko-dev` 实机领域评审意见；仅详细设计阶段，未修改任何现有生产运行时代码）**
+> 本目录为提交给 Ruriko（`@Ruriko-dev`）及项目维护者评审的 **v0.2.0 架构契约与 Schema 提案**。PR #3 的 4 项 Blocking Open Questions（`OQ-01`/`OQ-03`/`OQ-04`/`OQ-06`）、3 项 Non-blocking 核实（`OQ-02`/`OQ-05`/`OQ-07`）及隐私清单 `1.9` 均已完成 Revisions 2 修订；在项目负责人正式批准 Schema Freeze 前，所有 Schema 与样例仍属待冻结设计契约，不代表已在 `src/dsh_inspector/` 中实现。
 
 ---
 
@@ -28,7 +28,7 @@
 | C. 需求追溯矩阵 | [requirement-traceability.md](requirement-traceability.md) | 逐项映射 Issue #1/#2 与上游核对结论、冲突裁决与延期标注 |
 | D. 兼容性与迁移方案 | [compatibility.md](compatibility.md) | v0.1.0 → v0.2.0 兼容性、Breaking Changes、迁移路径、PR 拆分及 v0.3.0 演进 |
 | E. 安全边界与威胁分析 | [security-boundaries.md](security-boundaries.md) | 数据分级、信任边界、四层执行矩阵、10 类泄漏路径威胁分析与 OS 验证要求 |
-| F. 虚构样例与校验脚本 | [examples/](examples/) · [scripts/validate_proposal.py](scripts/validate_proposal.py) | 正向场景（11 份）与负面拦截样例（7 份），含完全离线校验脚本 |
+| F. 虚构样例与校验脚本 | [examples/](examples/) · [scripts/validate_proposal.py](scripts/validate_proposal.py) | 正向场景（11 份）与负面拦截样例（9 份），含完全离线校验脚本 |
 | G. 领域评审清单 | [review-checklist.md](review-checklist.md) | 面向 Ruriko 的 9 维度评审清单与 `OQ-01..OQ-08` Open Questions 台账 |
 
 ### Schema 文件一览（Draft 2020-12）
@@ -69,7 +69,7 @@ uv run pytest -q
 
 | 检查项 | 命令 | 结果 |
 | :--- | :--- | :--- |
-| JSON Schema Draft 2020-12 & 样例静态校验 | `uv run python docs/proposals/v0.2.0/scripts/validate_proposal.py` | **PASS**（6 份 Schema Meta-Schema、离线 `$ref` 解析、11 份正向样例含精确 `serialized_chars` 与凭据检查、7 份负面样例预期拦截、零宿主机路径/用户名审计） |
+| JSON Schema Draft 2020-12 & 样例静态校验 | `uv run python docs/proposals/v0.2.0/scripts/validate_proposal.py` | **PASS**（6 份 Schema Meta-Schema、离线 `$ref` 解析、11 份正向样例含精确 `serialized_chars` 与凭据检查、9 份负面样例预期拦截、零宿主机路径/用户名审计） |
 | 既有 v0.1.0 单元测试与 E2E 回归 | `uv run pytest -q` | **PASS**（`28 passed, 1 skipped, 1 warning`；生产源码与既有测试未作任何修改） |
 
 > [!NOTE]

@@ -3,7 +3,7 @@
 本清单专用于 **Ruriko（`@Ruriko-dev`）** 对 `dsh-inspector-mcp` v0.2.0 Schema 提案进行 DSH 领域核对与实机架构验证。
 
 > [!NOTE]
-> 以下所有问题均基于仓库基线（`69dfc8d`）、Issue #1/#2 与公开仓库 `deepseek-ai/deepseek-harness` 的静态核对整理。**本提案未在真实 DSH 宿主机上执行任何验证，也不代替 Ruriko 作出任何领域结论。**
+> **Revision 2 状态更新**：`@Ruriko-dev` 已于 PR #3（`issuecomment-7931934106`）基于 DSH `0.2.2-rc.5`（`npm_global`）完成全部 4 项 Blocking OQ 及 3 项 Non-blocking OQ 的实机核实，并提供 `1.9` 隐私清单。本修订版已逐项完成 Schema 与样例调整，**当前等待项目负责人最终确认 Schema Freeze（本提案不自行宣布 Freeze 通过）**。
 
 ---
 
@@ -54,25 +54,30 @@
 
 ---
 
-## 2. Open Questions 台账（OQ-01..OQ-08）
+## 2. Open Questions 台账（OQ-01..OQ-08 — Revision 2 核实结果）
 
-| 问题 ID | 相关文件及字段 | 当前设计假设 | 需要 Ruriko 核实的具体事实 | 假设错误时的设计影响 | 是否阻塞 Schema Freeze |
+| 问题 ID | 相关文件及字段 | 原设计假设 / 待核实项 | Ruriko 实机核实结论（`0.2.2-rc.5`, `npm_global`） | Rev 2 已执行的修订 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`OQ-01`** | `common.schema.json#/$defs/RootAlias`, `architecture-snapshot.schema.json#/$defs/{EnvironmentSection,ActiveProfileInfo}` | 实机同时存在 `$DSH_INSTALL`、`$DSH_HOME`（含高优先级全局 `cordis.patch.yml`）、`$DSH_PROFILE`（含 `compatibility.json`、`.plugin-manager/run.json`）及 `$DSH_WORKSPACE`（symlink `linkedRoots`）；Desktop 版为 `app.asar` | 确认你实机当前 DSH 版本是否启用 `$DSH_HOME/cordis.patch.yml`、`compatibility.json` 与 `.plugin-manager/run.json`；是否存在多个并存 Profile 需要同一次快照观测（当前假设单 `active_profile`）；`app.asar` 场景下静态 Collector 是否有权限或需要读取内部包 | 若需单快照支持多 Profile，须将 `active_profile` 升级为 `profiles[]` 并为所有 Row/Instance/Preset 增加 `profile_name` 维度（结构性变更） | **是（Blocking）** |
-| **`OQ-02`** | `common.schema.json#/$defs/JsExpressionRef`, `architecture-snapshot.schema.json#/$defs/LoaderRowRecord.disabled_directive` | 将 `!!js` 标量归类为 4 类枚举（`platform_check` / `context_check` / `path_helper` / `opaque`），并输出 `byte_length` 与 `sha256_prefix`（12 位 hex），**不输出原文** | 确认实际 `cordis.patch.yml` 中 `!!js` 除了 `process.platform`、`ctx.get(...)` 与路径拼接外还有哪些高频无害模式；确认 `sha256_prefix` 是否足以支撑 Diff 判断条件变化，或是否因短表达式可猜测需改为仅 `has_changed` 布尔 | 仅影响 `expression_class` 枚举增补或移除 `sha256_prefix` 字段，属小幅调整 | 否（Non-blocking） |
-| **`OQ-03`** | `architecture-snapshot.schema.json#/$defs/PackageManifestSummary.{exports_map, bundle_patches, version_compatibility}` | 依据上游 `dsh-version.md` 与 `profile.ts`，`dsh.bundle.patch` 可为 `string` 或 `string[]`，且 `engines.dsh` 存在时覆盖 DSH `peerDependencies`；subpath plugin（如 `@org/pkg/tools`）不读自身 `package.json` | 核实你实机安装的三方/自研插件是否还存在非标准 `dsh` manifest 字段（如旧版扁平 `dsh["bundle.patch"]` 或特殊 `exports` 条件分支）；确认 subpath plugin 的 `package_name` 归属规则是否足够 | 若存在旧版扁平 manifest 或无 `package.json` 的本地目录插件，需扩充 `manifest_kind` 与 `PackageRecord` 解析回退字段 | **是（Blocking）** |
-| **`OQ-04`** | `architecture-snapshot.schema.json#/$defs/PresetToolPolicy` | Issue #2 提及 `denyGlobalTools`，但上游 `deepseek-ai/deepseek-harness` 公开代码使用 `tools.restrict({ allow, deny })` 而未检索到字面键 `denyGlobalTools`；Schema 暂以 `denied_global_tools` / `allowed_global_tools` / `disabled_subcapabilities` 中立字段表达 | 请核实 `denyGlobalTools` 是来自哪个特定插件/版本（或社区 Preset 扩展）、其配置在 YAML 中的确切层级与字段名，以及是否还有除 `allow`/`deny` 外的工具屏蔽机制（如按正则/标签屏蔽或审批策略关联） | 若真实工具屏蔽存在层级优先级（global → preset → scoped）或通配规则，需调整 `PresetToolPolicy` 为有序规则数组而非扁平字符串数组 | **是（Blocking）** |
-| **`OQ-05`** | `architecture-snapshot.schema.json#/$defs/RuntimeHealthSection.processes`, `profile-and-config.schema.json#/$defs/CollectorProfileConfig.collection_policy` | 假设实机进程可由 `launchd`/`systemd` 服务单元名或可信 PID 文件验证身份，无需扫描 `argv` | 核实你实机 DSH 进程是否写入可信 `.pid` 文件、或是否固定挂载在已知 `launchd` label / `systemd` unit 下；若两者均无，请说明允许的最小非 `argv` 识别方式 | 若无 PID 文件且无固定服务单元，v0.2.0 `processes.match_status` 在实机将长期为 `unverifiable`，需调整可观测预期 | 否（Non-blocking，影响实现期） |
-| **`OQ-06`** | `architecture-snapshot.schema.json#/$defs/PromptPipelineSection` | 依据上游 `packages/core/system-prompt/src/index.ts`，将 Prompt 管道建模为具名 `sections`、`contexts`、`variables` 及 `system_prompt_service_config`（`includeHarnessIdentity`/`includeRuntimeContext`/`toolOrder`），并支持 `is_complete_override` | 核实实机中是否仍存在独立模板文件（如 Markdown 角色卡）或插件在 `cordis.patch.yml` 中直接内联多段 prompt 文本（如 `persona.prefix`）；确认 `sections` 是否需额外区分 `replacement`/`retirement` 生命周期或作用域覆盖链（`global` vs `preset` vs `agent`） | 若需表达同 Section 名在多层作用域下的阴影覆盖（shadowing），需把 `sections` 的标识模型改为包含 `scope_level` 与 `shadowed_by` | **是（Blocking）** |
-| **`OQ-07`** | `architecture-snapshot.schema.json#/$defs/RuntimeHealthSection.schedules_and_heartbeats` | 假设 `dsh-proactive` 或类似调度插件的持久化状态文件可抽象为 `{job_id, kind, enabled, last_run_at, last_status}`（延至 v0.3.0 实现 Adapter） | 提供虚构/脱敏后的 schedule JSON 字段骨架（不含消息/任务正文），以便在 v0.3.0 Adapter 开发前确认枚举 `kind`/`last_status` 是否需要扩充（如 `paused`、`backoff`） | 仅影响 v0.3.0 阶段增量枚举补充 | 否（Non-blocking / v0.3.0） |
-| **`OQ-08`** | `mcp-tools.schema.json`、`schema-design.md` 决策 D-2 | 将 `check_new_plugin_candidate` 延至 v0.3.0，以维护“默认 Snapshot 模式下 MCP Server 无权访问宿主机/工作区任意路径”的安全隔离 | 确认 v0.3.0 阶段你更偏好哪种低风险形态：(A) 通过本地 CLI `dsh-inspector preflight --candidate <dir>` 生成预检结果并写入快照供 Agent 读取；还是 (B) MCP Tool 仅接收纯文本精简虚拟 manifest/patch 片段在内存做静态冲突推演（不读磁盘）？ | 不影响 v0.2.0 Schema Freeze；决定 v0.3.0 新工具契约与信任边界 | 否（Non-blocking / v0.3.0） |
+| **`OQ-01`** | `common.schema.json#/$defs/{RootAlias,EvidenceRef}`, `architecture-snapshot.schema.json#/$defs/{ActiveProfileInfo,CompositionLayerRecord}` | 假设存在 `$DSH_HOME/cordis.patch.yml`、`compatibility.json`、`.plugin-manager/run.json`；单 `active_profile` | **部分不成立**：三文件在实机均**不存在**（`.plugin-manager/` 下仅 `logs/`）；单 Profile 成立（未来可演进 `profiles[]`）；`app.asar` 留枚举 | 移除 `home_patch`、`has_home_patch`、`compatibility_exemptions`、`run.json` 及 `WARN_VERSION_EXEMPTION_ACTIVE`；新增 `plugin_manager_dir.{present, logs_policy}` 与 `$DSH_HOME` 结构白名单 | **已核实并修订（原 Blocking 已解除）** |
+| **`OQ-02`** | `common.schema.json#/$defs/JsExpressionRef` | 4 类 `expression_class` + `sha256_prefix`（无原文） | 实机高频含 `process.getBuiltinModule(...)`、`os.homedir()` 拼接与 `ctx.get('profileContext')`；`sha256_prefix` 保留即可 | `expression_class` 增补 `builtin_module_accessor` 与 `homedir_path_helper`；保留 `sha256_prefix` | **已核实并修订（Non-blocking）** |
+| **`OQ-03`** | `architecture-snapshot.schema.json#/$defs/PackageManifestSummary`, `DependenciesSection` | 核实 `dsh.bundle.patch`、subpath plugin 及非标准 manifest 字段 | 标准形态成立（`bundle.patch` 全为字符串，subpath exports 实锤）；**缺失 `dsh.client`** | 新增 `PackageManifestSummary.client_extension`、`cordis_service_edges[].plane`（`host`/`client`）与 `source: "manifest_client_inject"` | **已核实并修订（原 Blocking 已解除）** |
+| **`OQ-04`** | `architecture-snapshot.schema.json#/$defs/PresetToolPolicy`, `common.schema.json#/$defs/ToolPatternIdentifier` | 核实 `denyGlobalTools` 来源与工具屏蔽机制 | 澄清 `denyGlobalTools` 属自研插件配置键而非 DSH 核心机制；实机为**挂载层 / `ctx.tools.restrict` / shadow 三层** | 扩充 `mounted_tool_rows`、`evidence_source`、`restriction_enforcement`、`shadowed_tools` 与 `ToolPatternIdentifier` | **已核实并修订（原 Blocking 已解除）** |
+| **`OQ-05`** | `architecture-snapshot.schema.json#/$defs/ProcessRecord`, `profile-and-config.schema.json` | 核实进程是否具备 `.pid` 或固定服务单元 | 实机由 **launchd 常驻管理**（无 `.pid` 文件），支持 `launchd` Label + `launchctl` 探测 | `ProcessRecord` 支持 `launchd_label_verified`；新增 `process_service_targets` 本地映射安全别名（不泄漏 `<owner>`） | **已核实并修订（Non-blocking）** |
+| **`OQ-06`** | `architecture-snapshot.schema.json#/$defs/PromptPipelineSection` | 核实独立模板文件、内联文本与作用域覆盖链 | `$DSH_HOME` 存在角色卡/日程隐私正文（不可读红线）；`config.prefix` 存在；存在 Preset 作用域 strip/shadow | 新增 `scope_level`（强绑 `preset_id`）、`data_origin`、`stripped_by`、`shadowed_by` 及 `dsh_home_private_unreadable` 全 `null` 不变量 | **已核实并修订（原 Blocking 已解除）** |
+| **`OQ-07`** | `architecture-snapshot.schema.json#/$defs/RuntimeHealthSection.schedules_and_heartbeats` | 提供 `dsh-proactive` 脱敏骨架（v0.3.0） | 实测 `alarms.json`/`config.json`/`state.json`/`runs.jsonl`；活动告警状态为 `scheduled`/`overdue`/`in-flight`/`completed`；`prompt`/`defaultPrompt` 属隐私 | 扩充 `scheduler_config_summary` 与 4 态枚举，强制 `prompt_payload_policy: "redacted_by_policy"`；`runs.jsonl` 扩展名硬编码阻断 | **已核实并修订（Non-blocking / v0.3.0）** |
+| **`OQ-08`** | `mcp-tools.schema.json`, `schema-design.md` 决策 D-2 | v0.3.0 `check_new_plugin_candidate` 信任边界选型（A: CLI 预采集 / B: 纯内存虚拟校验） | 本轮评审未涉及 | 保持延至 v0.3.0 阶段定夺，不阻塞 v0.2.0 Schema Freeze | **Pending v0.3.0（Non-blocking）** |
+
+### 2.1 Checklist 1.9 隐私清单合入摘要
+
+- `$DSH_HOME` 升级为**默认拒绝结构白名单**（仅允许 `profiles/<name>/{package.json,pnpm-workspace.yaml,pnpm-lock.yaml,cordis.yml,cordis.patch.yml}`）。
+- `SafeRelativePosixPath` 新增阻断：`.plugin-manager/**`、`*cookie*`、`asr.json`、`.anonymous-user-id`、`wake-schedule.json`、`attachments/`、`cache/`、`personas/`、`character_cards/`、`characters/`、`*.bak-*`、`*.orig`/`*.old`/`*.tmp`/`*~`、`*.log`、`*.jsonl`。
+- 新增负面回归样例 `neg-06`（隐私与备份路径）与 `neg-07`（`$DSH_HOME` Prompt 正文泄漏与 `scope_level` 不一致）。
+- `CollectorProfileConfig.collection_policy.enable_log_digest_scan` 默认设为 `false`；`diagnostics_policy.forbid_dsh_home_content_reads` 强制 `const: true`。
 
 ---
 
-## 3. Schema Freeze 判定标准
+## 3. Schema Freeze 判定状态
 
-满足以下条件后，由项目负责人宣布进入 **Schema Freeze** 并启动 v0.2.0 Implementation PR：
-
-1. 所有 **Blocking** Open Questions（`OQ-01`、`OQ-03`、`OQ-04`、`OQ-06`）均由 Ruriko 或维护者给出明确核实结论并完成对应 Schema 修订。
-2. 对 `security-boundaries.md` 中的 Tier 1/2/3 数据分类与四层责任划分无异议，且确认无新增需硬编码阻断的敏感 DSH 文件/目录。
-3. `uv run python docs/proposals/v0.2.0/scripts/validate_proposal.py` 在最终冻结版本上全部通过。
+1. 全部 4 项 Blocking Open Questions（`OQ-01`、`OQ-03`、`OQ-04`、`OQ-06`）已由 `@Ruriko-dev` 给出实机结论并完成 Revision 2 修订。
+2. Checklist `1.9` 隐私清单已并入 Schema、配置与负面测试样例。
+3. 待项目负责人与 `@Ruriko-dev` 复核 Revision 2 的 diff 与 `validate_proposal.py` 校验结果后，正式决定 **Schema Freeze** 并转入 v0.2.0 Implementation PR。

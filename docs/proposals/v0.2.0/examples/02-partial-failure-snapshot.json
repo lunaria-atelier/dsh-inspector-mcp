@@ -124,14 +124,9 @@
       "skipped_bundles": [],
       "root_cordis_yml_state": "empty_anchor",
       "has_profile_patch": true,
-      "has_home_patch": false,
-      "compatibility_exemptions": [],
-      "plugin_manager_state": {
-        "availability": "empty",
-        "has_run_state": false,
-        "last_operation_phase": null,
-        "last_operation_reason": null,
-        "pnpm_logs_policy": "hardcoded_blacklisted"
+      "plugin_manager_dir": {
+        "present": false,
+        "logs_policy": "hardcoded_blacklisted"
       },
       "observation": {
         "observation_kind": "static_declared",

@@ -179,11 +179,23 @@
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["preset_id", "denied_global_tools_added", "denied_global_tools_removed", "scoped_plugins_added", "scoped_plugins_removed"],
+                "required": [
+                  "preset_id",
+                  "mounted_tools_added",
+                  "mounted_tools_removed",
+                  "denied_global_tools_added",
+                  "denied_global_tools_removed",
+                  "shadowed_tools_changed",
+                  "scoped_plugins_added",
+                  "scoped_plugins_removed"
+                ],
                 "properties": {
                   "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" },
-                  "denied_global_tools_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
-                  "denied_global_tools_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
+                  "mounted_tools_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" } },
+                  "mounted_tools_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" } },
+                  "denied_global_tools_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/ToolPatternIdentifier" } },
+                  "denied_global_tools_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/ToolPatternIdentifier" } },
+                  "shadowed_tools_changed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
                   "scoped_plugins_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" } },
                   "scoped_plugins_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" } }
                 }
@@ -202,10 +214,11 @@
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["row_path", "service_name", "direction"],
+                "required": ["row_path", "service_name", "plane", "direction"],
                 "properties": {
                   "row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
                   "service_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                  "plane": { "type": "string", "enum": ["host", "client"] },
                   "direction": { "type": "string", "enum": ["inject_required", "inject_optional", "provides", "isolates"] }
                 }
               }
@@ -216,10 +229,11 @@
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["row_path", "service_name", "direction"],
+                "required": ["row_path", "service_name", "plane", "direction"],
                 "properties": {
                   "row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
                   "service_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                  "plane": { "type": "string", "enum": ["host", "client"] },
                   "direction": { "type": "string", "enum": ["inject_required", "inject_optional", "provides", "isolates"] }
                 }
               }
@@ -231,12 +245,19 @@
         "prompt_diff": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["sections_added", "sections_removed", "contexts_added", "contexts_removed"],
+          "required": [
+            "sections_added",
+            "sections_removed",
+            "contexts_added",
+            "contexts_removed",
+            "scope_strips_or_shadows_changed"
+          ],
           "properties": {
             "sections_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
             "sections_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
             "contexts_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
-            "contexts_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } }
+            "contexts_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
+            "scope_strips_or_shadows_changed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } }
           }
         }
       }

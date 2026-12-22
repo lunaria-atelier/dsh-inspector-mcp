@@ -34,6 +34,9 @@ v0.1.0 使用单一 `.env` + `dsh_profile.yaml`（`schema_version: "1.0"`）；v
 | `INSPECTOR_HOST` / `INSPECTOR_PORT` | `McpServerConfig.{host, port}` | Live 模式强制限定 `127.0.0.1` 或 `::1` |
 | `INSPECTOR_API_KEY` | `McpServerConfig.auth`（环境变量 `INSPECTOR_API_KEY`） | 保持 fail-closed，新增 `min_key_length: 24` |
 | `INSPECTOR_MAX_RESPONSE_CHARS` | `McpServerConfig.snapshot_reader.max_response_chars` | 默认 `12000`，范围 `500..24000` |
+| *(新增)* | `CollectorProfileConfig.target.dsh_home_policy` | Revision 2 新增：`$DSH_HOME` 默认拒绝结构白名单（仅允许 Profile 5 类结构文件，`read_plugin_data_dirs: false`） |
+| *(新增)* | `CollectorProfileConfig.collection_policy.{enable_log_digest_scan, process_service_targets}` | 日志摘要扫描默认 `false`；本地映射 `launchd`/`systemd` Label 至安全别名（不暴露 `<owner>`） |
+| *(新增)* | `CollectorProfileConfig.diagnostics_policy.forbid_dsh_home_content_reads` | 强制 `true`，禁止读取 `$DSH_HOME` 下的角色卡、日程、情绪引擎等插件数据正文 |
 | *(新增)* | `CollectorProfileConfig.snapshot_store` | 指定 `output_dir`、`ttl_seconds`、`max_snapshots`、`max_age_days`、`file_mode_octal`（默认 `0440`） |
 | *(新增)* | `McpServerConfig.{mode, allow_live_mode}` | 默认 `mode: "snapshot"`, `allow_live_mode: false`；禁止放入 `live_target_config_path` |
 | *(废弃)* | `plugins.manifest_files` 中的 `plugin.yaml`/`pyproject.toml`、`hook_patterns` | 原生 `dsh_native_v2` 布局以 `package.json` + `cordis.patch.yml` 为准；仅 `legacy_v1_compat` 模式按需保留兼容 |
@@ -64,16 +67,17 @@ v0.1.0 使用单一 `.env` + `dsh_profile.yaml`（`schema_version: "1.0"`）；v
 2. **`runtime_health.schedules_and_heartbeats`**：从 `uncollected (deferred_v0_3)` 切换为 `present`，对接 `dsh-proactive` 结构化调度状态。
 3. **`packages[].adapter_support` & `whitelisted_config`**：将高频插件从 `unknown_default_deny` 升级为 `native_adapter` + `adapter_allowlist`（按 `version_range` 匹配）。
 4. **`plugin_instances[].{runtime_entry_id, runtime_application_state}`**：未来若本地操作者显式启用只读 Cordis Inspect 桥接（`collection_mode: "static_plus_cordis_inspect"`），即可直接填充 `runtime_evidence_present: true` 与真实 `runtime_verified`，无需修改顶层 Schema。
-5. **新插件安全预检（`check_new_plugin_candidate`）**：在 v0.3.0 设计独立的候选包信任边界（如通过 CLI 预采集候选快照而非 MCP Server 读盘），并复用现有 `PackageManifestSummary`、`PatchOperationRecord` 与 `SnapshotDiff`。
+5. **多 Profile 演进（`OQ-01`）**：v0.2.0 维持单 `active_profile`，未来若需单快照覆盖多 Profile，可在次主版本中以 `profiles[]` 作为超集扩展并保持既有字段可读。
+6. **新插件安全预检（`check_new_plugin_candidate`）**：在 v0.3.0 设计独立的候选包信任边界（如通过 CLI 预采集候选快照而非 MCP Server 读盘），并复用现有 `PackageManifestSummary`、`PatchOperationRecord` 与 `SnapshotDiff`。
 
 ---
 
 ## 5. 建议的后续 v0.2.0 实现 PR 拆分
 
-待 Ruriko 完成 Domain Review 且 `OQ-01..OQ-08` 中的阻塞项关闭、Schema Freeze 获批后，建议按以下 **3 个隔离的 Implementation PR** 推进：
+待 `@Ruriko-dev` 复核 Revision 2 并由项目负责人正式批准 Schema Freeze 后，建议按以下 **3 个隔离的 Implementation PR** 推进：
 
 | PR | 范围 | 关键交付与门禁 |
 | :--- | :--- | :--- |
 | **PR-1：契约与守卫基座** | `src/dsh_inspector/contracts/`、`output_guard.py`、`config.py` 拆分 | 按冻结 Schema 实现 Pydantic v2 模型（自动导出 JSON Schema 并与冻结基线 CI diff）、`OutputGuard`、整项游标分页、移除 `_truncated_json_preview`、全量单元测试 |
-| **PR-2：P0 加固、原生静态采集器与夹具** | `safe_reader.py`（TOCTOU/配额/`O_NOFOLLOW`/禁 `.plugin-manager/logs`）、非执行 `!!js` YAML 解析、Collector CLI `snapshot`、`tests/fixtures/mock_dsh_v2/` | 落实 P0-1..P0-6 与 LKG 原子 `SnapshotStore`；覆盖 canary/`!!js`/整块覆盖丢键/无 `argv` 回归测试 |
+| **PR-2：P0 加固、原生静态采集器与夹具** | `safe_reader.py`（TOCTOU/配额/`O_NOFOLLOW`/`$DSH_HOME` 结构白名单/禁 `.plugin-manager/**` 与 `*.bak-*`）、非执行 `!!js` YAML 解析、Collector CLI `snapshot`、`tests/fixtures/mock_dsh_v2/` | 落实 P0-1..P0-6 与 LKG 原子 `SnapshotStore`；夹具覆盖 canary、`!!js`（含 `builtin_module_accessor`）、`dsh.client`、Preset strip/shadow、整块覆盖丢键、`cordis.patch.yml.bak-*` 与 `$DSH_HOME` 隐私诱饵回归测试 |
 | **PR-3：Snapshot-first MCP Server 与部署模板** | `server.py` 切换为默认只读快照模式、7 工具注册（含 `list_snapshots`/`compare_snapshots`）、`launchd`/`systemd` 分离部署模板与文档更新 | 通过 OS 权限隔离测试（低权限 Server 账号读取 DSH 原始目录必须返回 `EACCES`）、Streamable HTTP 端到端联调与本地实机验收 |

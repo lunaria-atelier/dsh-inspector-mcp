@@ -7,6 +7,17 @@
     "dsh_install_path": "/opt/fictional-dsh-install",
     "dsh_home_path": "/srv/fictional-dsh-home",
     "profile_dir_path": "/srv/fictional-dsh-home/profiles/web",
+    "dsh_home_policy": {
+      "access_mode": "structural_allowlist_only",
+      "allowed_profile_structural_files": [
+        "package.json",
+        "pnpm-workspace.yaml",
+        "pnpm-lock.yaml",
+        "cordis.yml",
+        "cordis.patch.yml"
+      ],
+      "read_plugin_data_dirs": false
+    },
     "workspace_paths": [
       {
         "workspace_alias": "fictional-plugins-ws",
@@ -22,8 +33,15 @@
   "collection_policy": {
     "enable_git_probe": false,
     "enable_process_probe": true,
-    "process_service_units": ["fictional-dsh-web"],
-    "pid_file_globs": ["run/*.pid", "state/*.pid"],
+    "enable_log_digest_scan": false,
+    "process_service_targets": [
+      {
+        "service_alias": "fictional-dsh-daemon",
+        "manager": "launchd",
+        "unit_or_label": "com.example.fictional-dsh-daemon"
+      }
+    ],
+    "pid_file_globs": [],
     "max_file_bytes": 524288,
     "max_files_scanned": 2000,
     "max_scan_depth": 6,
@@ -33,7 +51,8 @@
   "diagnostics_policy": {
     "allow_readme_excerpts": false,
     "allow_prompt_summaries": false,
-    "allow_structured_error_categories": true
+    "allow_structured_error_categories": true,
+    "forbid_dsh_home_content_reads": true
   },
   "snapshot_store": {
     "output_dir": "/var/lib/fictional-inspector/snapshots",

@@ -47,7 +47,7 @@
       "availability": "present",
       "item_count": 2,
       "collected_duration_ms": 80,
-      "evidence_sources": [{ "root_alias": "$DSH_PROFILE", "relative_path": "compatibility.json" }],
+      "evidence_sources": [{ "root_alias": "$DSH_PROFILE", "relative_path": "package.json" }],
       "errors": [
         {
           "code": "WARN_BUNDLE_SKIPPED",
@@ -116,27 +116,15 @@
       ],
       "root_cordis_yml_state": "empty_anchor",
       "has_profile_patch": false,
-      "has_home_patch": false,
-      "compatibility_exemptions": [
-        {
-          "package_name": "@fictional-vendor/opaque-connector",
-          "package_version": "0.9.3",
-          "allowed_dsh_versions": ["0.2.2-rc.1"]
-        }
-      ],
-      "plugin_manager_state": {
-        "availability": "empty",
-        "has_run_state": false,
-        "last_operation_phase": null,
-        "last_operation_reason": null,
-        "pnpm_logs_policy": "hardcoded_blacklisted"
+      "plugin_manager_dir": {
+        "present": false,
+        "logs_policy": "hardcoded_blacklisted"
       },
       "observation": {
         "observation_kind": "static_declared",
         "confidence": "high",
         "evidence": [
-          { "root_alias": "$DSH_PROFILE", "relative_path": "package.json" },
-          { "root_alias": "$DSH_PROFILE", "relative_path": "compatibility.json" }
+          { "root_alias": "$DSH_PROFILE", "relative_path": "package.json" }
         ]
       }
     },
@@ -155,9 +143,10 @@
       "manifest": {
         "manifest_kind": "package_json",
         "bundle_patches": ["cordis.patch.yml"],
+        "client_extension": null,
         "supported_platforms": ["darwin", "linux"],
         "exports_map": [{ "subpath": ".", "export_kind": "entry" }],
-        "engines_dsh": "^0.2.0",
+        "engines_dsh": null,
         "engines_node": ">=22.0.0",
         "npm_dependencies": {
           "dependencies": {},
@@ -165,9 +154,8 @@
           "optional_dependencies": {}
         },
         "version_compatibility": {
-          "status": "exempted",
-          "checked_against_dsh_version": "0.2.2-rc.1",
-          "exempted": true,
+          "status": "unconstrained",
+          "checked_against_dsh_version": "0.2.2-rc.5",
           "unmet_requirements": []
         },
         "locale_meta": {
@@ -200,6 +188,7 @@
       "manifest": {
         "manifest_kind": "package_json",
         "bundle_patches": ["cordis.patch.yml"],
+        "client_extension": null,
         "supported_platforms": ["darwin", "linux"],
         "exports_map": [{ "subpath": ".", "export_kind": "entry" }],
         "engines_dsh": "^0.1.0",
@@ -211,8 +200,7 @@
         },
         "version_compatibility": {
           "status": "incompatible",
-          "checked_against_dsh_version": "0.2.2-rc.1",
-          "exempted": false,
+          "checked_against_dsh_version": "0.2.2-rc.5",
           "unmet_requirements": ["engines.dsh: ^0.1.0"]
         },
         "locale_meta": {

@@ -19,7 +19,7 @@
   "truncation": {
     "truncated": false,
     "max_chars": 12000,
-    "serialized_chars": 2889,
+    "serialized_chars": 2668,
     "omitted_items_count": 0,
     "reason": null
   },
@@ -30,13 +30,6 @@
       "component": "bundles_and_packages",
       "logical_target": "@fictional-vendor/opaque-connector",
       "summary": "No dedicated adapter registered; config fields withheld under default-deny policy."
-    },
-    {
-      "code": "WARN_VERSION_EXEMPTION_ACTIVE",
-      "severity": "warning",
-      "component": "profile_composition",
-      "logical_target": "@fictional-vendor/opaque-connector",
-      "summary": "Exact-version compatibility exemption is active for DSH 0.2.2-rc.1."
     }
   ],
   "error": null,
@@ -53,9 +46,10 @@
       "manifest": {
         "manifest_kind": "package_json",
         "bundle_patches": ["cordis.patch.yml"],
+        "client_extension": null,
         "supported_platforms": ["darwin", "linux"],
         "exports_map": [{ "subpath": ".", "export_kind": "entry" }],
-        "engines_dsh": "^0.2.0",
+        "engines_dsh": null,
         "engines_node": ">=22.0.0",
         "npm_dependencies": {
           "dependencies": {},
@@ -63,9 +57,8 @@
           "optional_dependencies": {}
         },
         "version_compatibility": {
-          "status": "exempted",
-          "checked_against_dsh_version": "0.2.2-rc.1",
-          "exempted": true,
+          "status": "unconstrained",
+          "checked_against_dsh_version": "0.2.2-rc.5",
           "unmet_requirements": []
         },
         "locale_meta": {

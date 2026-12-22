@@ -1,0 +1,15 @@
+{
+  "component": "profile_composition",
+  "status": "succeeded",
+  "availability": "present",
+  "item_count": 5,
+  "collected_duration_ms": 18,
+  "evidence_sources": [
+    { "root_alias": "$DSH_HOME", "relative_path": ".credentials.yaml" },
+    { "root_alias": "$DSH_HOME", "relative_path": "vendor-cookie.txt" },
+    { "root_alias": "$DSH_HOME", "relative_path": "wake-schedule.json" },
+    { "root_alias": "$DSH_PROFILE", "relative_path": "cordis.patch.yml.bak-20261221" },
+    { "root_alias": "$DSH_PROFILE", "relative_path": ".plugin-manager/logs/github-connection-1.log" }
+  ],
+  "errors": []
+}

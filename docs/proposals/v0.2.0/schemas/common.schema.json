@@ -46,6 +46,16 @@
         "pattern": "\\.\\.|//|\\\\"
       }
     },
+    "ToolPatternIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Exact tool name or prefix wildcard pattern permitted in ctx.tools.restrict allow/deny lists.",
+      "pattern": "^[A-Za-z0-9@][A-Za-z0-9_.:/@*-]{0,127}$",
+      "not": {
+        "pattern": "\\.\\.|//|\\\\"
+      }
+    },
     "NpmPackageName": {
       "type": "string",
       "minLength": 1,
@@ -132,17 +142,17 @@
         },
         {
           "not": {
-            "pattern": "(?:^|/)(?:\\.env(?:[^/]*)?|[^/]*\\.env|[^/]*[sS][eE][cC][rR][eE][tT][^/]*|[^/]*[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][^/]*|[^/]*[pP][rR][iI][vV][aA][tT][eE][^/]*|[^/]*[pP][aA][sS][sS][wW][dD][^/]*|[mM][eE][mM][oO][rR](?:[yY]|[iI][eE][sS])|[cC][hH][aA][tT]_[hH][iI][sS][tT][oO][rR][yY]|[cC][oO][nN][vV][eE][rR][sS][aA][tT][iI][oO][nN][sS]|[mM][eE][sS][sS][aA][gG][eE][sS]|[sS][eE][sS][sS][iI][oO][nN][sS]|\\.ssh|\\.aws|\\.gnupg|[cC][eE][rR][tT][sS]|[kK][eE][yY][sS])(?:/|$)"
+            "pattern": "(?:^|/)(?:\\.env(?:[^/]*)?|[^/]*\\.env|\\.anonymous-user-id|[aA][sS][rR]\\.json|[wW][aA][kK][eE]-[sS][cC][hH][eE][dD][uU][lL][eE]\\.json|[^/]*[sS][eE][cC][rR][eE][tT][^/]*|[^/]*[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][^/]*|[^/]*[cC][oO][oO][kK][iI][eE][^/]*|[^/]*[pP][rR][iI][vV][aA][tT][eE][^/]*|[^/]*[pP][aA][sS][sS][wW][dD][^/]*|[mM][eE][mM][oO][rR](?:[yY]|[iI][eE][sS])|[cC][hH][aA][tT]_[hH][iI][sS][tT][oO][rR][yY]|[cC][oO][nN][vV][eE][rR][sS][aA][tT][iI][oO][nN][sS]|[mM][eE][sS][sS][aA][gG][eE][sS]|[sS][eE][sS][sS][iI][oO][nN][sS]|[aA][tT][tT][aA][cC][hH][mM][eE][nN][tT][sS]|[cC][aA][cC][hH][eE]|[pP][eE][rR][sS][oO][nN][aA][sS]|[cC][hH][aA][rR][aA][cC][tT][eE][rR]_[cC][aA][rR][dD][sS]|[cC][hH][aA][rR][aA][cC][tT][eE][rR][sS]|\\.ssh|\\.aws|\\.gnupg|[cC][eE][rR][tT][sS]|[kK][eE][yY][sS])(?:/|$)"
           }
         },
         {
           "not": {
-            "pattern": "(?:^|/)\\.plugin-manager/logs(?:/|$)"
+            "pattern": "(?:^|/)\\.plugin-manager(?:/|$)"
           }
         },
         {
           "not": {
-            "pattern": "\\.(?:[pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX]|[jJ][kK][sS]|[kK][eE][yY][sS][tT][oO][rR][eE]|[kK][dD][bB][xX]|[sS][qQ][lL][iI][tT][eE][0-9]*|[dD][bB](?:-[a-zA-Z]+)?)$"
+            "pattern": "(?:\\.(?:[pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX]|[jJ][kK][sS]|[kK][eE][yY][sS][tT][oO][rR][eE]|[kK][dD][bB][xX]|[sS][qQ][lL][iI][tT][eE][0-9]*|[dD][bB](?:-[a-zA-Z]+)?|[bB][aA][kK](?:-[^/]*)?|[oO][rR][iI][gG]|[oO][lL][dD]|[tT][mM][pP]|[jJ][sS][oO][nN][lL]|[lL][oO][gG])|~)$"
           }
         }
       ]
@@ -228,8 +238,9 @@
         "WARN_WHOLE_CONFIG_OVERRIDE_DROPPED_KEYS",
         "WARN_UNMATCHED_PATCH_TARGET",
         "WARN_BUNDLE_SKIPPED",
-        "WARN_VERSION_EXEMPTION_ACTIVE",
         "WARN_UNKNOWN_PLUGIN_DEFAULT_DENY",
+        "WARN_SCOPE_SECTION_STRIPPED",
+        "WARN_SCOPE_TOOL_SHADOWED",
         "WARN_DEPRECATED_SCOPE_ALIAS",
         "WARN_RESPONSE_TRUNCATED",
         "WARN_CORDIS_ROOT_NON_EMPTY"
@@ -300,7 +311,22 @@
           "maxLength": 160,
           "pattern": "^[A-Za-z0-9_.:/@\\]\\[-]*$"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "root_alias": { "const": "$DSH_HOME" } },
+            "required": ["root_alias"]
+          },
+          "then": {
+            "properties": {
+              "relative_path": {
+                "pattern": "^profiles/[A-Za-z0-9._-]+/(?:package\\.json|pnpm-workspace\\.yaml|pnpm-lock\\.yaml|cordis\\.yml|cordis\\.patch\\.yml)$"
+              }
+            }
+          }
+        }
+      ]
     },
     "ObservationMeta": {
       "type": "object",
@@ -348,7 +374,14 @@
         "$kind": { "const": "cordis_js_expression" },
         "expression_class": {
           "type": "string",
-          "enum": ["platform_check", "context_check", "path_helper", "opaque"]
+          "enum": [
+            "platform_check",
+            "context_check",
+            "path_helper",
+            "homedir_path_helper",
+            "builtin_module_accessor",
+            "opaque"
+          ]
         },
         "raw_exposed": { "const": false },
         "byte_length": { "type": "integer", "minimum": 0, "maximum": 65536 },

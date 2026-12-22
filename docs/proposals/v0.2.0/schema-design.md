@@ -2,7 +2,7 @@
 
 本文档定义 `dsh-inspector-mcp` v0.2.0 的安全快照契约、DSH 原生架构数据模型、MCP 工具接口契约、配置边界拆分以及关键设计取舍。
 
-> **设计阶段声明**：当前仓库基线为 `v0.1.0`（`69dfc8d`）。以下全部内容均为待评审契约，不代表已在 `src/dsh_inspector/` 中实现。
+> **设计阶段声明**：当前仓库基线为 `v0.1.0`（`69dfc8d`）。以下全部内容均为待评审契约，不代表已在 `src/dsh_inspector/` 中实现。**Revision 2** 已合入 `@Ruriko-dev` 在 PR #3 提交的 DSH `0.2.2-rc.5`（`npm_global`）实机领域评审意见（`OQ-01..OQ-07` 与隐私清单 `1.9`）。
 
 ---
 
@@ -59,17 +59,16 @@
 
 ## 3. 实体关系与身份命名空间
 
-真实 DSH（经上游 `deepseek-ai/deepseek-harness` 公开代码交叉核对）包含 **3 个核心目录层级 + `$DSH_HOME` 共享层**，以及 **5 类容易混淆、必须独立建模的实体命名空间**：
+真实 DSH（经上游 `deepseek-ai/deepseek-harness` 公开代码及 `@Ruriko-dev` 实机 `0.2.2-rc.5` `npm_global` 核对）包含 **3 个核心目录层级 + `$DSH_HOME` 受控结构白名单层**，以及 **5 类容易混淆、必须独立建模的实体命名空间**：
 
 ```mermaid
 erDiagram
     INSTALLATION ||--o{ BUNDLE_LAYER : "ships (install-first)"
-    HOME ||--o{ PROFILE : "hosts profiles/*"
-    HOME ||--o| COMPOSITION_LAYER : "global cordis.patch.yml (outranks profile)"
+    HOME ||--o{ PROFILE : "hosts profiles/* (structural allowlist only)"
     PROFILE ||--o{ BUNDLE_LAYER : "selects ordered dsh.profile.bundles"
     PROFILE ||--o{ WORKSPACE : "links @local/* via node_modules"
     PROFILE ||--o{ COMPOSITION_LAYER : "root cordis.yml + profile cordis.patch.yml"
-    BUNDLE_LAYER ||--o| NPM_PACKAGE : "manifest package.json"
+    BUNDLE_LAYER ||--o| NPM_PACKAGE : "manifest package.json (+dsh.client)"
     BUNDLE_LAYER ||--o{ COMPOSITION_LAYER : "dsh.bundle.patch (string | string[])"
     COMPOSITION_LAYER ||--o{ PATCH_OPERATION : "insert / insert_into_group / override"
     PATCH_OPERATION }o--o| LOADER_ROW : "targets canonical_row_path"
@@ -78,20 +77,20 @@ erDiagram
     LOADER_ROW ||--o| PRESET : "declares @deepseek-ai/dsh-agent-preset"
     PRESET ||--o{ LOADER_ROW : "contains scoped plugins[]"
     NPM_PACKAGE ||--o{ NPM_DEPENDENCY_EDGE : "dependencies / peer / optional"
-    LOADER_ROW ||--o{ CORDIS_SERVICE_EDGE : "inject / provides / isolates"
+    LOADER_ROW ||--o{ CORDIS_SERVICE_EDGE : "host/client inject / provides / isolates"
 ```
 
 ### 3.1 逻辑根别名（严禁在快照或响应中输出宿主机绝对路径）
 
-| 别名 | 含义 | 上游 DSH 对应物 |
+| 别名 | 含义 | 上游 DSH / 实机核对对应物 |
 | :--- | :--- | :--- |
 | `$DSH_INSTALL` | DSH 安装根目录（`npm_global` / `source_checkout` / `desktop_asar`） | `INSTALL_ANCHOR` 所在包目录及 shipped bundles |
-| `$DSH_HOME` | Harness 用户主目录 | 持有 `profiles/` 与全局高优先级 `$DSH_HOME/cordis.patch.yml` |
-| `$DSH_PROFILE` | 当前 Profile 目录 | `$DSH_HOME/profiles/<name>/`（`package.json`、`cordis.yml`、`cordis.patch.yml`、`compatibility.json`、`.plugin-manager/`、`node_modules/`） |
+| `$DSH_HOME` | Harness 用户主目录（**默认拒绝，仅结构白名单可读**） | 仅允许引用 `profiles/<name>/{package.json,pnpm-workspace.yaml,pnpm-lock.yaml,cordis.yml,cordis.patch.yml}`；其余插件数据目录、凭据、cookie、角色卡、日程、日志等一律禁止读取 |
+| `$DSH_PROFILE` | 当前 Profile 目录 | `$DSH_HOME/profiles/<name>/`（`package.json`、`cordis.yml`、`cordis.patch.yml`、`.plugin-manager/` 目录存在性、`node_modules/`）；备份残留 `cordis.patch.yml.bak-*` 与 `.plugin-manager/**` 硬编码阻断 |
 | `$DSH_WORKSPACE` | 外部插件工作区 | 以 symlink/link 挂入 `$DSH_PROFILE/node_modules/@local/*` 的真实目录（`linkedRoots`） |
-| `$OS_PROC` | OS 进程/服务单元观测源 | `launchd` / `systemd` 服务标识或可信 PID 文件（非任意命令行） |
+| `$OS_PROC` | OS 进程/服务单元观测源 | `launchd` Label（本地映射为安全 `service_alias`）/ `systemd` unit 或可信 PID 文件（非任意命令行） |
 
-> **关键发现（上游核对）**：`$DSH_HOME/cordis.patch.yml` 的应用优先级**高于** `$DSH_PROFILE/cordis.patch.yml`（顺序为：`bundles` → `profile cordis.patch.yml` → `home cordis.patch.yml` → `--patch` CLI overlays）。`CompositionLayerRecord.layer_kind` 已完整覆盖上述 5 类层。
+> **Revision 2 实机核对修正（`OQ-01`）**：虽然上游 `deepseek-ai/deepseek-harness` 代码支持 `$DSH_HOME/cordis.patch.yml`、`compatibility.json` 与 `.plugin-manager/run.json`，但实机 `0.2.2-rc.5`（`npm_global`）均**不存在**这三类文件（`.plugin-manager/` 下仅存在含连接日志的 `logs/`）。因此 v0.2.0 必经采集路径与 Schema 已移除 `home_patch`、`has_home_patch`、`compatibility_exemptions` 与 `run.json` 假设；单 Profile 模型在 v0.2.0 维持不变，未来若需多 Profile 可超集演进为 `profiles[]`。
 
 ### 3.2 五类实体命名空间消歧
 
@@ -164,8 +163,8 @@ stateDiagram-v2
 
 - **整块替换检测**：Cordis Loader patch 中不带 `insert` 的 `- id: <target>` 会**完整替换目标 `config`** 而非深合并。`PatchOperationRecord` 显式记录 `replaces_whole_config: boolean` 与 `dropped_config_keys_hint: SafeConfigKey[]`（仅输出通过安全键名校验的被丢弃键名，不输出原值），并触发 `WARN_WHOLE_CONFIG_OVERRIDE_DROPPED_KEYS`。
 - **非执行 `!!js` 占位符（`JsExpressionRef`）**：
-  - Collector **必须**使用定制非执行 YAML `SafeLoader` 将 `!!js` 标量转换为结构化引用对象：`{"$kind": "cordis_js_expression", "expression_class": "platform_check" | "context_check" | "path_helper" | "opaque", "raw_exposed": false, "byte_length": N, "sha256_prefix": "<12-hex>"}`。
-  - Schema 强制 `raw_exposed: {"const": false}`；`SafeScalarString` 拒绝以 `!!js` 开头的原始文本字符串。
+  - Collector **必须**使用定制非执行 YAML `SafeLoader` 将 `!!js` 标量转换为结构化引用对象：`{"$kind": "cordis_js_expression", "expression_class": "platform_check" | "context_check" | "path_helper" | "homedir_path_helper" | "builtin_module_accessor" | "opaque", "raw_exposed": false, "byte_length": N, "sha256_prefix": "<12-hex>"}`。
+  - Schema 强制 `raw_exposed: {"const": false}`；`SafeScalarString` 拒绝以 `!!js` 开头的原始文本字符串。`sha256_prefix` 经 `OQ-02` 确认保留以支持跨版本 Diff。
 - **`cordis.yml` 异常写回检测**：上游 `prepareProfile` 在启动时将 `$DSH_PROFILE/cordis.yml` 重写为空数组 `[]`，但 Cordis Loader 自卸载写回可能临时写入已组合行。`root_cordis_yml_state: "non_empty_writeback"` 用于显式告警该风险。
 
 ### 5.3 正交插件状态模型（严禁把静态推断冒充为运行态事实）
@@ -182,11 +181,17 @@ stateDiagram-v2
 
 **Schema 硬性不变量**：`runtime_evidence_present == false` ⇒ `runtime_entry_id == null` 且 `lifecycle.runtime_verified == "unknown"` 且 `runtime_application_state == "unknown"`。
 
-### 5.4 npm 依赖 vs Cordis 服务依赖 & `systemPrompt` / Preset 模型
+### 5.4 npm 依赖、Host/Client Cordis 服务依赖、`systemPrompt` 与 Preset 三层工具治理
 
-- `DependenciesSection` 将 `npm_package_edges`（`dependency` / `peer_dependency` / `optional_dependency`，含 SemVer 范围）与 `cordis_service_edges`（`inject_required` / `inject_optional` / `provides` / `isolates`）彻底分离，并标明来源（`patch_inject` / `static_export_inject` / `isolate_declaration` / `runtime_inspect`）。
-- `PromptPipelineSection` 废弃 v0.1.0 Python Hook 关键字启发式，对齐上游 `@deepseek-ai/dsh-system-prompt` 的 `section` / `context` / `variable` 与 `systemPrompt` 服务配置（`includeHarnessIdentity`、`includeRuntimeContext`、`toolOrder`）。默认 `prompt_mode_effective = "metadata"`，**不输出**正文、`personaPrefix`/`personaSuffix` 文本或模板摘要。
-- `PresetRecord` 同时支持 `tool_policy`（`denied_global_tools`、`allowed_global_tools`、`include_sources`、`tool_order`、`disabled_subcapabilities`）。关于 `denyGlobalTools` 与上游 `tools.restrict` 的精确命名核对已列入 `OQ-04`。
+- **Client 端扩展声明（`OQ-03`）**：`PackageManifestSummary.client_extension` 静态提取 `package.json#dsh.client`（`platform`、`immediately`、`inject`、`external`），补齐 Web UI 插件在 Client 侧的 Cordis 服务依赖视图。
+- **Host / Client 双平面依赖边**：`DependenciesSection` 将 `npm_package_edges` 与 `cordis_service_edges` 彻底分离；每条 Cordis 服务边新增 `plane: "host" | "client"`，并支持 `source: "manifest_client_inject"`。
+- **Preset 三层工具治理（`OQ-04`）**：`PresetToolPolicy` 显式区分：
+  1. **挂载层**（静态可得）：`mounted_tool_rows[]`（含各行 `enabled_state` 与 `disabled_subcapabilities`）。
+  2. **Restrict 层**（插件配置或运行时 `ctx.tools.restrict({ allow, deny })`）：`denied_global_tools` / `allowed_global_tools`（支持前缀通配 `ToolPatternIdentifier`）+ `evidence_source`（`preset_config` / `plugin_static_ast` / `plugin_runtime` / `none` / `unknown`）+ `restriction_enforcement`（`static_mount_only` / `runtime_only` / `runtime_verified`）。
+  3. **Shadow 层**（Preset 作用域影子覆盖）：`shadowed_tools[]`（记录被影子替换的 `tool_name`、`shadowing_row_path`、`evidence_source` 与安全 `override_summary`）。
+- **Prompt 管道与作用域 strip/shadow（`OQ-06`）**：`PromptPipelineSection` 废弃 v0.1.0 Python Hook 启发式，为 `sections[]` 与 `contexts[]` 增加 `scope_level: "global" | "preset"`（Schema 强绑定 `preset_id` 空/非空）、`stripped_by[]`（记录被某 Preset 作用域插件剥离的机制）、`shadowed_by[]` 以及 `data_origin`。
+  - **隐私红线**：若 `data_origin == "dsh_home_private_unreadable"`（如来自 `$DSH_HOME` 的角色卡或日程正文），Schema 强制 `char_count_estimate`、`token_estimate` 与 `summary_excerpt` **全部为 `null`**——即使 `allow_prompt_summaries` 开启也不得读取正文或长度。
+- **运行时观测与 `dsh-proactive` v2 预留（`OQ-05` / `OQ-07`）**：`ProcessRecord.identity_confidence` 支持 `launchd_label_verified` / `systemd_unit_verified` / `pid_file_verified` / `unverifiable`，`service_unit` 仅存本地映射后的安全别名（不暴露含 `<owner>` 的原始 `launchd` Label）；`schedules_and_heartbeats` 预留 `dsh-proactive` v2 脱敏骨架（含 `scheduled`/`overdue`/`in-flight`/`completed` 状态枚举、`scheduler_config_summary` 及强制 `prompt_payload_policy: "redacted_by_policy"`）。
 
 ### 5.5 MCP 工具契约（7 个只读工具）
 
@@ -204,7 +209,7 @@ stateDiagram-v2
 
 ### 5.6 Collector 与 MCP Server 配置职责拆分
 
-- **`CollectorProfileConfig`**（[profile-and-config.schema.json](schemas/profile-and-config.schema.json)）：仅由离线 Collector 读取，描述宿主机 3 层 + `$DSH_HOME` 路径、追加型 `extra_blacklist`、资源上限（文件大小/数量/深度/总字节/超时）、`diagnostics_policy`（本地操作者独占开关，默认全部关闭）、快照存储策略（TTL/保留数/权限 `0440`）以及 `core_path_allowlist` / `adapter_registry`。
+- **`CollectorProfileConfig`**（[profile-and-config.schema.json](schemas/profile-and-config.schema.json)）：仅由离线 Collector 读取，描述宿主机路径、`$DSH_HOME` 结构白名单策略（`dsh_home_policy`，强制 `access_mode: "structural_allowlist_only"` 且 `read_plugin_data_dirs: false`）、追加型 `extra_blacklist`、资源上限、`enable_log_digest_scan`（默认 `false`）、`process_service_targets`（本地映射 `launchd`/`systemd` Label 至安全别名）、`diagnostics_policy`（含强制 `forbid_dsh_home_content_reads: true`）、快照存储策略以及 `core_path_allowlist` / `adapter_registry`。
 - **`McpServerConfig`**：仅由网络侧 MCP Server 读取，默认 `mode: "snapshot"` 与 `allow_live_mode: false`（此时 Schema 禁止出现 `live_target_config_path`）；只有本地操作者显式配置 `mode: "live"` + `allow_live_mode: true` + 回环监听（`127.0.0.1` 或 `::1`）+ `live_target_config_path` 时才允许本地诊断 Live 模式。两类配置均启用 `additionalProperties: false`（Pydantic `extra="forbid"`）。
 - 远程 Agent 调用任何 MCP 工具时**没有任何参数**可以切换 `mode`、修改路径或打开 `diagnostics_policy`。
 
