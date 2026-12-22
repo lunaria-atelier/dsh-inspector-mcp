@@ -1,0 +1,19 @@
+{
+  "schema_version": "0.2.0",
+  "config_kind": "mcp_server",
+  "mode": "live",
+  "allow_live_mode": false,
+  "host": "0.0.0.0",
+  "port": 8765,
+  "auth": {
+    "api_key_env": "INSPECTOR_API_KEY",
+    "min_key_length": 24,
+    "fail_closed": true
+  },
+  "snapshot_reader": {
+    "snapshot_dir": "/var/lib/fictional-inspector/snapshots",
+    "max_response_chars": 12000,
+    "reject_corrupted": true
+  },
+  "extra_blacklists": ["secrets/**"]
+}

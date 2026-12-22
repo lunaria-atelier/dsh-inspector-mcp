@@ -1,0 +1,36 @@
+{
+  "availability": "present",
+  "prompt_mode_effective": "metadata",
+  "assembly_confidence": "static_inferred",
+  "system_prompt_service_config": {
+    "include_harness_identity": true,
+    "include_runtime_context": true,
+    "has_persona_prefix": false,
+    "has_persona_suffix": false,
+    "tool_order": ["<unlisted-tools>"]
+  },
+  "sections": [
+    {
+      "section_name": "fictional:character-card",
+      "owner_row_path": "preset-review-fictional/scoped-filter",
+      "scope_level": "preset",
+      "preset_id": null,
+      "data_origin": "dsh_home_private_unreadable",
+      "declared_order": 100,
+      "is_complete_override": false,
+      "is_dynamic_provider": true,
+      "stripped_by": [],
+      "shadowed_by": [],
+      "char_count_estimate": 512,
+      "token_estimate": 128,
+      "summary_excerpt": "Leaked persona text",
+      "observation": {
+        "observation_kind": "static_inferred",
+        "confidence": "low",
+        "evidence": []
+      }
+    }
+  ],
+  "contexts": [],
+  "variables": []
+}

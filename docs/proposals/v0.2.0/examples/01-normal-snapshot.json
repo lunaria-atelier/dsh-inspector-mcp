@@ -1,0 +1,1108 @@
+{
+  "schema_version": "0.2.0",
+  "snapshot_format": "dsh-architecture-snapshot",
+  "header": {
+    "snapshot_id": "snap_20261221T120000Z_a1b2c3d4e5f6",
+    "parent_snapshot_id": "snap_20261221T110000Z_001122334455",
+    "collected_at": "2026-12-21T12:00:00Z",
+    "ttl_seconds": 3600,
+    "target_fingerprint": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "producer": {
+      "tool": "dsh-inspector-collector",
+      "collector_version": "0.2.0",
+      "collection_mode": "static_plus_proc",
+      "trigger": "scheduled_timer",
+      "duration_ms": 420
+    },
+    "target_scope": {
+      "profile_name": "web",
+      "layout_kind": "dsh_native_v2",
+      "platform": "darwin",
+      "roots_configured": [
+        "$DSH_INSTALL",
+        "$DSH_HOME",
+        "$DSH_PROFILE",
+        "$DSH_WORKSPACE",
+        "$OS_PROC"
+      ]
+    }
+  },
+  "completeness": "full",
+  "components_status": [
+    {
+      "component": "installation",
+      "status": "succeeded",
+      "availability": "present",
+      "item_count": 1,
+      "collected_duration_ms": 25,
+      "evidence_sources": [
+        { "root_alias": "$DSH_INSTALL", "relative_path": "package.json", "pointer": "/version" }
+      ],
+      "errors": []
+    },
+    {
+      "component": "profile_composition",
+      "status": "succeeded",
+      "availability": "present",
+      "item_count": 4,
+      "collected_duration_ms": 58,
+      "evidence_sources": [
+        { "root_alias": "$DSH_PROFILE", "relative_path": "package.json", "pointer": "/dsh/profile/bundles" },
+        { "root_alias": "$DSH_PROFILE", "relative_path": "cordis.patch.yml" },
+        { "root_alias": "$DSH_HOME", "relative_path": "profiles/web/cordis.patch.yml" }
+      ],
+      "errors": []
+    },
+    {
+      "component": "bundles_and_packages",
+      "status": "succeeded",
+      "availability": "present",
+      "item_count": 4,
+      "collected_duration_ms": 140,
+      "evidence_sources": [
+        { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-base/package.json" },
+        { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-org/dsh-diagram-helper/package.json" }
+      ],
+      "errors": []
+    },
+    {
+      "component": "loader_tree_and_presets",
+      "status": "succeeded",
+      "availability": "present",
+      "item_count": 5,
+      "collected_duration_ms": 110,
+      "evidence_sources": [
+        { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" },
+        { "root_alias": "$DSH_WORKSPACE", "relative_path": "fictional-review-preset/cordis.patch.yml" }
+      ],
+      "errors": []
+    },
+    {
+      "component": "prompt_pipeline",
+      "status": "uncollected",
+      "availability": "uncollected",
+      "uncollected_reason": "deferred_v0_3",
+      "item_count": 3,
+      "collected_duration_ms": 12,
+      "evidence_sources": [
+        { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+      ],
+      "errors": []
+    },
+    {
+      "component": "runtime_health",
+      "status": "succeeded",
+      "availability": "present",
+      "item_count": 1,
+      "collected_duration_ms": 75,
+      "evidence_sources": [
+        { "root_alias": "$OS_PROC", "relative_path": "service-units/fictional-dsh-daemon" }
+      ],
+      "errors": []
+    }
+  ],
+  "environment": {
+    "installation": {
+      "availability": "present",
+      "dsh_version": "0.2.2-rc.5",
+      "version_source": "install_package_json",
+      "distribution_form": "npm_global",
+      "shipped_bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app"
+      ],
+      "git_metadata": null,
+      "observation": {
+        "observation_kind": "static_declared",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_INSTALL", "relative_path": "package.json", "pointer": "/version" }
+        ]
+      }
+    },
+    "active_profile": {
+      "profile_name": "web",
+      "selected_bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@fictional-org/dsh-diagram-helper",
+        "@local/fictional-review-preset"
+      ],
+      "skipped_bundles": [],
+      "root_cordis_yml_state": "empty_anchor",
+      "has_profile_patch": true,
+      "plugin_manager_dir": {
+        "present": true,
+        "logs_policy": "hardcoded_blacklisted"
+      },
+      "observation": {
+        "observation_kind": "static_declared",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_PROFILE", "relative_path": "package.json" },
+          { "root_alias": "$DSH_HOME", "relative_path": "profiles/web/package.json" }
+        ]
+      }
+    },
+    "workspaces": [
+      {
+        "workspace_alias": "fictional-plugins-ws",
+        "linked_packages": ["@local/fictional-review-preset"],
+        "observation": {
+          "observation_kind": "static_declared",
+          "confidence": "high",
+          "evidence": [
+            { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@local/fictional-review-preset/package.json" }
+          ]
+        }
+      }
+    ]
+  },
+  "packages": [
+    {
+      "package_key": "@deepseek-ai/dsh-base@0.2.2-rc.5#shipped",
+      "package_name": "@deepseek-ai/dsh-base",
+      "version": "0.2.2-rc.5",
+      "resolution_origin": "shipped",
+      "declarer": "installation",
+      "location": { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-base" },
+      "is_bundle": true,
+      "adapter_support": "native_adapter",
+      "manifest": {
+        "manifest_kind": "package_json",
+        "bundle_patches": ["cordis.patch.yml"],
+        "client_extension": null,
+        "supported_platforms": ["darwin", "linux", "win32"],
+        "exports_map": [
+          { "subpath": ".", "export_kind": "entry" },
+          { "subpath": "./package.json", "export_kind": "package_json" }
+        ],
+        "engines_dsh": null,
+        "engines_node": ">=24.0.0",
+        "npm_dependencies": {
+          "dependencies": {
+            "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5"
+          },
+          "peer_dependencies": {},
+          "optional_dependencies": {}
+        },
+        "version_compatibility": {
+          "status": "unconstrained",
+          "checked_against_dsh_version": "0.2.2-rc.5",
+          "unmet_requirements": []
+        },
+        "locale_meta": {
+          "availability": "empty",
+          "title": null,
+          "description": null,
+          "detail_doc_declared": false
+        },
+        "static_exports": {
+          "availability": "uncollected",
+          "symbols": [],
+          "runtime_registrations_status": "runtime_only"
+        },
+        "readme_meta": {
+          "present": true,
+          "byte_length": 2048,
+          "excerpt_policy": "disabled_by_default"
+        }
+      }
+    },
+    {
+      "package_key": "@deepseek-ai/dsh-tool-subagent@0.2.2-rc.5#shipped",
+      "package_name": "@deepseek-ai/dsh-tool-subagent",
+      "version": "0.2.2-rc.5",
+      "resolution_origin": "shipped",
+      "declarer": "bundle_transitive",
+      "location": { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-tool-subagent" },
+      "is_bundle": false,
+      "adapter_support": "native_adapter",
+      "manifest": {
+        "manifest_kind": "package_json",
+        "bundle_patches": [],
+        "client_extension": null,
+        "supported_platforms": ["darwin", "linux", "win32"],
+        "exports_map": [
+          { "subpath": ".", "export_kind": "entry" }
+        ],
+        "engines_dsh": null,
+        "engines_node": ">=24.0.0",
+        "npm_dependencies": {
+          "dependencies": {},
+          "peer_dependencies": {
+            "@deepseek-ai/cordis": "^4.0.0"
+          },
+          "optional_dependencies": {}
+        },
+        "version_compatibility": {
+          "status": "unconstrained",
+          "checked_against_dsh_version": "0.2.2-rc.5",
+          "unmet_requirements": []
+        },
+        "locale_meta": {
+          "availability": "empty",
+          "title": null,
+          "description": null,
+          "detail_doc_declared": false
+        },
+        "static_exports": {
+          "availability": "present",
+          "symbols": [
+            { "name": "apply", "kind": "apply" },
+            { "name": "inject", "kind": "inject" },
+            { "name": "Config", "kind": "Config" }
+          ],
+          "runtime_registrations_status": "runtime_only"
+        },
+        "readme_meta": {
+          "present": false,
+          "byte_length": null,
+          "excerpt_policy": "disabled_by_default"
+        }
+      }
+    },
+    {
+      "package_key": "@fictional-org/dsh-diagram-helper@1.2.0#profile_installed",
+      "package_name": "@fictional-org/dsh-diagram-helper",
+      "version": "1.2.0",
+      "resolution_origin": "profile_installed",
+      "declarer": "profile",
+      "location": { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-org/dsh-diagram-helper" },
+      "is_bundle": true,
+      "adapter_support": "native_adapter",
+      "manifest": {
+        "manifest_kind": "package_json",
+        "bundle_patches": ["cordis.patch.yml"],
+        "client_extension": {
+          "platform": "web",
+          "immediately": true,
+          "inject": ["@deepseek-ai/dsh-client-ui-conversation"],
+          "external": []
+        },
+        "supported_platforms": ["darwin", "linux", "win32"],
+        "exports_map": [
+          { "subpath": ".", "export_kind": "entry" },
+          { "subpath": "./tools", "export_kind": "subpath_plugin" },
+          { "subpath": "./client", "export_kind": "client" },
+          { "subpath": "./locale/*.json", "export_kind": "locale" },
+          { "subpath": "./icon", "export_kind": "icon" }
+        ],
+        "engines_dsh": "^0.2.2-alpha.1",
+        "engines_node": ">=24.0.0",
+        "npm_dependencies": {
+          "dependencies": {},
+          "peer_dependencies": {
+            "@deepseek-ai/dsh-system-prompt": "^0.2.2-alpha.1"
+          },
+          "optional_dependencies": {}
+        },
+        "version_compatibility": {
+          "status": "compatible",
+          "checked_against_dsh_version": "0.2.2-rc.5",
+          "unmet_requirements": []
+        },
+        "locale_meta": {
+          "availability": "present",
+          "title": "Fictional diagram helper",
+          "description": "Adds read-only diagram formatting metadata.",
+          "detail_doc_declared": true
+        },
+        "static_exports": {
+          "availability": "present",
+          "symbols": [
+            { "name": "apply", "kind": "apply" },
+            { "name": "inject", "kind": "inject" }
+          ],
+          "runtime_registrations_status": "runtime_only"
+        },
+        "readme_meta": {
+          "present": true,
+          "byte_length": 1500,
+          "excerpt_policy": "disabled_by_default"
+        }
+      }
+    },
+    {
+      "package_key": "@local/fictional-review-preset@0.4.0#local_linked",
+      "package_name": "@local/fictional-review-preset",
+      "version": "0.4.0",
+      "resolution_origin": "local_linked",
+      "declarer": "profile",
+      "location": { "root_alias": "$DSH_WORKSPACE", "relative_path": "fictional-review-preset" },
+      "is_bundle": true,
+      "adapter_support": "native_adapter",
+      "manifest": {
+        "manifest_kind": "package_json",
+        "bundle_patches": ["cordis.patch.yml"],
+        "client_extension": null,
+        "supported_platforms": ["darwin", "linux"],
+        "exports_map": [
+          { "subpath": "./tools", "export_kind": "subpath_plugin" },
+          { "subpath": "./scoped-filter", "export_kind": "subpath_plugin" },
+          { "subpath": "./locale/*.json", "export_kind": "locale" }
+        ],
+        "engines_dsh": "^0.2.2-alpha.2",
+        "engines_node": null,
+        "npm_dependencies": {
+          "dependencies": {},
+          "peer_dependencies": {},
+          "optional_dependencies": {}
+        },
+        "version_compatibility": {
+          "status": "compatible",
+          "checked_against_dsh_version": "0.2.2-rc.5",
+          "unmet_requirements": []
+        },
+        "locale_meta": {
+          "availability": "present",
+          "title": "Fictional review preset",
+          "description": "Example workspace-linked read-only preset bundle.",
+          "detail_doc_declared": false
+        },
+        "static_exports": {
+          "availability": "empty",
+          "symbols": [],
+          "runtime_registrations_status": "runtime_only"
+        },
+        "readme_meta": {
+          "present": false,
+          "byte_length": null,
+          "excerpt_policy": "disabled_by_default"
+        }
+      }
+    }
+  ],
+  "bundles": [
+    {
+      "bundle_name": "@deepseek-ai/dsh-base",
+      "order_index": 0,
+      "resolution_origin": "shipped",
+      "resolved_version": "0.2.2-rc.5",
+      "patch_files": [
+        { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-base/cordis.patch.yml" }
+      ],
+      "status": "loaded_static",
+      "inserted_row_ids": ["system-prompt"],
+      "overridden_row_ids": []
+    },
+    {
+      "bundle_name": "@deepseek-ai/dsh-web-app",
+      "order_index": 1,
+      "resolution_origin": "shipped",
+      "resolved_version": "0.2.2-rc.5",
+      "patch_files": [
+        { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+      ],
+      "status": "loaded_static",
+      "inserted_row_ids": ["preset-standard"],
+      "overridden_row_ids": []
+    },
+    {
+      "bundle_name": "@fictional-org/dsh-diagram-helper",
+      "order_index": 2,
+      "resolution_origin": "profile_installed",
+      "resolved_version": "1.2.0",
+      "patch_files": [
+        { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-org/dsh-diagram-helper/cordis.patch.yml" }
+      ],
+      "status": "loaded_static",
+      "inserted_row_ids": ["fictional-diagram-tools"],
+      "overridden_row_ids": []
+    },
+    {
+      "bundle_name": "@local/fictional-review-preset",
+      "order_index": 3,
+      "resolution_origin": "local_linked",
+      "resolved_version": "0.4.0",
+      "patch_files": [
+        { "root_alias": "$DSH_WORKSPACE", "relative_path": "fictional-review-preset/cordis.patch.yml" }
+      ],
+      "status": "loaded_static",
+      "inserted_row_ids": ["preset-review-fictional"],
+      "overridden_row_ids": []
+    }
+  ],
+  "composition_layers": [
+    {
+      "layer_id": "bundle:@deepseek-ai/dsh-base",
+      "layer_order": 0,
+      "layer_kind": "bundle_patch",
+      "availability": "present",
+      "source_ref": { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-base/cordis.patch.yml" },
+      "operations": [
+        {
+          "op_index": 0,
+          "op_kind": "insert",
+          "target_row_path": "system-prompt",
+          "asserted_module": "@deepseek-ai/dsh-system-prompt",
+          "replaces_whole_config": false,
+          "supplied_fields": ["id", "name", "config"],
+          "unmatched_target": false
+        }
+      ]
+    },
+    {
+      "layer_id": "bundle:@deepseek-ai/dsh-web-app",
+      "layer_order": 1,
+      "layer_kind": "bundle_patch",
+      "availability": "present",
+      "source_ref": { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" },
+      "operations": [
+        {
+          "op_index": 0,
+          "op_kind": "insert",
+          "target_row_path": "preset-standard",
+          "asserted_module": "@deepseek-ai/dsh-agent-preset",
+          "replaces_whole_config": false,
+          "supplied_fields": ["id", "name", "config"],
+          "unmatched_target": false
+        }
+      ]
+    },
+    {
+      "layer_id": "bundle:@fictional-org/dsh-diagram-helper",
+      "layer_order": 2,
+      "layer_kind": "bundle_patch",
+      "availability": "present",
+      "source_ref": { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-org/dsh-diagram-helper/cordis.patch.yml" },
+      "operations": [
+        {
+          "op_index": 0,
+          "op_kind": "insert",
+          "target_row_path": "fictional-diagram-tools",
+          "asserted_module": "@fictional-org/dsh-diagram-helper/tools",
+          "replaces_whole_config": false,
+          "supplied_fields": ["id", "name", "config"],
+          "unmatched_target": false
+        }
+      ]
+    },
+    {
+      "layer_id": "bundle:@local/fictional-review-preset",
+      "layer_order": 3,
+      "layer_kind": "bundle_patch",
+      "availability": "present",
+      "source_ref": { "root_alias": "$DSH_WORKSPACE", "relative_path": "fictional-review-preset/cordis.patch.yml" },
+      "operations": [
+        {
+          "op_index": 0,
+          "op_kind": "insert",
+          "target_row_path": "preset-review-fictional",
+          "asserted_module": "@deepseek-ai/dsh-agent-preset",
+          "replaces_whole_config": false,
+          "supplied_fields": ["id", "name", "config"],
+          "unmatched_target": false
+        }
+      ]
+    },
+    {
+      "layer_id": "profile:web:cordis.patch.yml",
+      "layer_order": 4,
+      "layer_kind": "profile_patch",
+      "availability": "present",
+      "source_ref": { "root_alias": "$DSH_PROFILE", "relative_path": "cordis.patch.yml" },
+      "operations": [
+        {
+          "op_index": 0,
+          "op_kind": "override",
+          "target_row_path": "fictional-diagram-tools",
+          "asserted_module": "@fictional-org/dsh-diagram-helper/tools",
+          "replaces_whole_config": true,
+          "supplied_fields": ["id", "name", "config"],
+          "dropped_config_keys_hint": ["legacy_format"],
+          "unmatched_target": false
+        }
+      ]
+    }
+  ],
+  "loader_rows": [
+    {
+      "canonical_row_path": "system-prompt",
+      "raw_row_id": "system-prompt",
+      "module_specifier": "@deepseek-ai/dsh-system-prompt",
+      "resolved_package_name": "@deepseek-ai/dsh-system-prompt",
+      "subpath_export": null,
+      "placement": "host_root",
+      "parent_row_path": null,
+      "preset_id": null,
+      "is_group": false,
+      "declared_by_layer": "bundle:@deepseek-ai/dsh-base",
+      "overridden_by_layers": [],
+      "winning_config_layer": "bundle:@deepseek-ai/dsh-base",
+      "disabled_directive": false,
+      "cordis_wiring": {
+        "inject_declared": ["sessionProjections"],
+        "isolate_services": {},
+        "has_intercept": false
+      },
+      "whitelisted_config": {
+        "policy_mode": "core_schema_allowlist",
+        "adapter_id": "core.system_prompt.v1",
+        "availability": "present",
+        "allowed_fields": {
+          "includeHarnessIdentity": true,
+          "includeRuntimeContext": true
+        },
+        "omitted_key_count": 2,
+        "omitted_keys_sample": ["personaPrefix", "personaSuffix"],
+        "withheld_dynamic_key_count": 0
+      },
+      "observation": {
+        "observation_kind": "static_composed",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-base/cordis.patch.yml", "pointer": "/0/insert/0" }
+        ]
+      }
+    },
+    {
+      "canonical_row_path": "preset-standard/compaction",
+      "raw_row_id": "compaction",
+      "module_specifier": "cordis:group",
+      "resolved_package_name": null,
+      "subpath_export": null,
+      "placement": "preset_scoped",
+      "parent_row_path": "preset-standard",
+      "preset_id": "standard",
+      "is_group": true,
+      "declared_by_layer": "bundle:@deepseek-ai/dsh-web-app",
+      "overridden_by_layers": [],
+      "winning_config_layer": "bundle:@deepseek-ai/dsh-web-app",
+      "disabled_directive": false,
+      "cordis_wiring": {
+        "inject_declared": [],
+        "isolate_services": {
+          "compaction": true,
+          "toolResultPruner": true
+        },
+        "has_intercept": false
+      },
+      "whitelisted_config": {
+        "policy_mode": "core_schema_allowlist",
+        "adapter_id": null,
+        "availability": "empty",
+        "allowed_fields": {},
+        "omitted_key_count": 0,
+        "withheld_dynamic_key_count": 0
+      },
+      "observation": {
+        "observation_kind": "static_composed",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+        ]
+      }
+    },
+    {
+      "canonical_row_path": "preset-standard/tool-subagent",
+      "raw_row_id": "tool-subagent",
+      "module_specifier": "@deepseek-ai/dsh-tool-subagent",
+      "resolved_package_name": "@deepseek-ai/dsh-tool-subagent",
+      "subpath_export": null,
+      "placement": "preset_scoped",
+      "parent_row_path": "preset-standard",
+      "preset_id": "standard",
+      "is_group": false,
+      "declared_by_layer": "bundle:@deepseek-ai/dsh-web-app",
+      "overridden_by_layers": [],
+      "winning_config_layer": "bundle:@deepseek-ai/dsh-web-app",
+      "disabled_directive": false,
+      "cordis_wiring": {
+        "inject_declared": ["tools"],
+        "isolate_services": {},
+        "has_intercept": false
+      },
+      "whitelisted_config": {
+        "policy_mode": "adapter_allowlist",
+        "adapter_id": "dsh.tool_subagent.v1",
+        "availability": "present",
+        "allowed_fields": {
+          "provider": "spawn",
+          "toolName": "subagent",
+          "modelSelection": true
+        },
+        "omitted_key_count": 1,
+        "withheld_dynamic_key_count": 0
+      },
+      "observation": {
+        "observation_kind": "static_composed",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+        ]
+      }
+    },
+    {
+      "canonical_row_path": "preset-standard/tool-subagent-fork",
+      "raw_row_id": "tool-subagent-fork",
+      "module_specifier": "@deepseek-ai/dsh-tool-subagent",
+      "resolved_package_name": "@deepseek-ai/dsh-tool-subagent",
+      "subpath_export": null,
+      "placement": "preset_scoped",
+      "parent_row_path": "preset-standard",
+      "preset_id": "standard",
+      "is_group": false,
+      "declared_by_layer": "bundle:@deepseek-ai/dsh-web-app",
+      "overridden_by_layers": [],
+      "winning_config_layer": "bundle:@deepseek-ai/dsh-web-app",
+      "disabled_directive": false,
+      "cordis_wiring": {
+        "inject_declared": ["tools"],
+        "isolate_services": {},
+        "has_intercept": false
+      },
+      "whitelisted_config": {
+        "policy_mode": "adapter_allowlist",
+        "adapter_id": "dsh.tool_subagent.v1",
+        "availability": "present",
+        "allowed_fields": {
+          "provider": "fork",
+          "toolName": "subagent_fork"
+        },
+        "omitted_key_count": 0,
+        "withheld_dynamic_key_count": 0
+      },
+      "observation": {
+        "observation_kind": "static_composed",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+        ]
+      }
+    },
+    {
+      "canonical_row_path": "fictional-diagram-tools",
+      "raw_row_id": "fictional-diagram-tools",
+      "module_specifier": "@fictional-org/dsh-diagram-helper/tools",
+      "resolved_package_name": "@fictional-org/dsh-diagram-helper",
+      "subpath_export": "./tools",
+      "placement": "host_root",
+      "parent_row_path": null,
+      "preset_id": null,
+      "is_group": false,
+      "declared_by_layer": "bundle:@fictional-org/dsh-diagram-helper",
+      "overridden_by_layers": ["profile:web:cordis.patch.yml"],
+      "winning_config_layer": "profile:web:cordis.patch.yml",
+      "disabled_directive": {
+        "$kind": "cordis_js_expression",
+        "expression_class": "builtin_module_accessor",
+        "raw_exposed": false,
+        "byte_length": 44,
+        "sha256_prefix": "a1b2c3d4e5f6"
+      },
+      "cordis_wiring": {
+        "inject_declared": ["systemPrompt"],
+        "isolate_services": {},
+        "has_intercept": false
+      },
+      "whitelisted_config": {
+        "policy_mode": "adapter_allowlist",
+        "adapter_id": "fictional.diagram_helper.v1",
+        "availability": "present",
+        "allowed_fields": {
+          "max_tokens": 2048,
+          "format": "mermaid"
+        },
+        "omitted_key_count": 0,
+        "withheld_dynamic_key_count": 0
+      },
+      "observation": {
+        "observation_kind": "static_conditional_js",
+        "confidence": "medium",
+        "evidence": [
+          { "root_alias": "$DSH_PROFILE", "relative_path": "cordis.patch.yml", "pointer": "/0" }
+        ]
+      }
+    }
+  ],
+  "plugin_instances": [
+    {
+      "static_instance_key": "inst:preset-standard/tool-subagent",
+      "runtime_entry_id": null,
+      "canonical_row_path": "preset-standard/tool-subagent",
+      "package_name": "@deepseek-ai/dsh-tool-subagent",
+      "subpath_export": null,
+      "preset_id": "standard",
+      "runtime_evidence_present": false,
+      "lifecycle": {
+        "installed": "true",
+        "configured": "true",
+        "enabled": "true",
+        "runtime_verified": "unknown"
+      },
+      "effective_stage": "enabled",
+      "runtime_application_state": "unknown",
+      "observation": {
+        "observation_kind": "static_composed",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+        ]
+      }
+    },
+    {
+      "static_instance_key": "inst:preset-standard/tool-subagent-fork",
+      "runtime_entry_id": null,
+      "canonical_row_path": "preset-standard/tool-subagent-fork",
+      "package_name": "@deepseek-ai/dsh-tool-subagent",
+      "subpath_export": null,
+      "preset_id": "standard",
+      "runtime_evidence_present": false,
+      "lifecycle": {
+        "installed": "true",
+        "configured": "true",
+        "enabled": "true",
+        "runtime_verified": "unknown"
+      },
+      "effective_stage": "enabled",
+      "runtime_application_state": "unknown",
+      "observation": {
+        "observation_kind": "static_composed",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+        ]
+      }
+    },
+    {
+      "static_instance_key": "inst:fictional-diagram-tools",
+      "runtime_entry_id": null,
+      "canonical_row_path": "fictional-diagram-tools",
+      "package_name": "@fictional-org/dsh-diagram-helper",
+      "subpath_export": "./tools",
+      "preset_id": null,
+      "runtime_evidence_present": false,
+      "lifecycle": {
+        "installed": "true",
+        "configured": "true",
+        "enabled": "conditional_js",
+        "runtime_verified": "unknown"
+      },
+      "effective_stage": "configured",
+      "runtime_application_state": "unknown",
+      "observation": {
+        "observation_kind": "static_conditional_js",
+        "confidence": "medium",
+        "evidence": [
+          { "root_alias": "$DSH_PROFILE", "relative_path": "cordis.patch.yml", "pointer": "/0" }
+        ]
+      }
+    }
+  ],
+  "presets": [
+    {
+      "preset_id": "standard",
+      "loader_row_id": "preset-standard",
+      "name": "Standard",
+      "description": "Default fictional coding preset.",
+      "order": 1,
+      "declared_by_layer": "bundle:@deepseek-ai/dsh-web-app",
+      "overridden_by_layers": [],
+      "whole_config_overridden": false,
+      "enabled_state": "true",
+      "scoped_plugins": [
+        {
+          "canonical_row_path": "preset-standard/tool-subagent",
+          "raw_row_id": "tool-subagent",
+          "module_specifier": "@deepseek-ai/dsh-tool-subagent",
+          "enabled_state": "true"
+        },
+        {
+          "canonical_row_path": "preset-standard/tool-subagent-fork",
+          "raw_row_id": "tool-subagent-fork",
+          "module_specifier": "@deepseek-ai/dsh-tool-subagent",
+          "enabled_state": "true"
+        }
+      ],
+      "tool_policy": {
+        "availability": "present",
+        "mounted_tool_rows": [
+          {
+            "canonical_row_path": "preset-standard/tool-subagent",
+            "module_specifier": "@deepseek-ai/dsh-tool-subagent",
+            "enabled_state": "true",
+            "disabled_subcapabilities": []
+          },
+          {
+            "canonical_row_path": "preset-standard/tool-fs",
+            "module_specifier": "@deepseek-ai/dsh-tool-fs",
+            "enabled_state": "true",
+            "disabled_subcapabilities": ["delete"]
+          }
+        ],
+        "denied_global_tools": [],
+        "allowed_global_tools": [],
+        "evidence_source": "none",
+        "restriction_enforcement": "static_mount_only",
+        "shadowed_tools": [],
+        "include_sources": ["preset-standard/tool-subagent"],
+        "tool_order": ["subagent", "<unlisted-tools>"]
+      },
+      "observation": {
+        "observation_kind": "static_composed",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+        ]
+      }
+    },
+    {
+      "preset_id": "review-fictional",
+      "loader_row_id": "preset-review-fictional",
+      "name": "Review (Fictional)",
+      "description": "Read-only schema review preset example.",
+      "order": 10,
+      "declared_by_layer": "bundle:@local/fictional-review-preset",
+      "overridden_by_layers": [],
+      "whole_config_overridden": false,
+      "enabled_state": "true",
+      "scoped_plugins": [
+        {
+          "canonical_row_path": "preset-review-fictional/scoped-filter",
+          "raw_row_id": "scoped-filter",
+          "module_specifier": "@local/fictional-review-preset/scoped-filter",
+          "enabled_state": "true"
+        }
+      ],
+      "tool_policy": {
+        "availability": "present",
+        "mounted_tool_rows": [],
+        "denied_global_tools": ["fictional_write_*", "shell_write"],
+        "allowed_global_tools": [],
+        "evidence_source": "preset_config",
+        "restriction_enforcement": "runtime_only",
+        "shadowed_tools": [
+          {
+            "tool_name": "fictional_kb_search",
+            "shadowing_row_path": "preset-review-fictional/scoped-filter",
+            "evidence_source": "plugin_static_ast",
+            "override_summary": "Caps result count and returns metadata-only snippets in preset scope."
+          }
+        ],
+        "include_sources": [],
+        "tool_order": []
+      },
+      "observation": {
+        "observation_kind": "static_composed",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_WORKSPACE", "relative_path": "fictional-review-preset/cordis.patch.yml" }
+        ]
+      }
+    }
+  ],
+  "dependencies": {
+    "npm_package_edges": [
+      {
+        "from_package": "@deepseek-ai/dsh-base",
+        "to_package": "@deepseek-ai/dsh-system-prompt",
+        "kind": "dependency",
+        "version_range": "0.2.2-rc.5"
+      },
+      {
+        "from_package": "@fictional-org/dsh-diagram-helper",
+        "to_package": "@deepseek-ai/dsh-system-prompt",
+        "kind": "peer_dependency",
+        "version_range": "^0.2.2-alpha.1"
+      }
+    ],
+    "cordis_service_edges": [
+      {
+        "row_path": "fictional-diagram-tools",
+        "service_name": "systemPrompt",
+        "plane": "host",
+        "direction": "inject_required",
+        "source": "static_export_inject",
+        "observation": {
+          "observation_kind": "static_declared",
+          "confidence": "high",
+          "evidence": [
+            { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-org/dsh-diagram-helper/index.js" }
+          ]
+        }
+      },
+      {
+        "row_path": "fictional-diagram-tools",
+        "service_name": "@deepseek-ai/dsh-client-ui-conversation",
+        "plane": "client",
+        "direction": "inject_required",
+        "source": "manifest_client_inject",
+        "observation": {
+          "observation_kind": "static_declared",
+          "confidence": "high",
+          "evidence": [
+            { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-org/dsh-diagram-helper/package.json", "pointer": "/dsh/client/inject" }
+          ]
+        }
+      },
+      {
+        "row_path": "preset-standard/compaction",
+        "service_name": "compaction",
+        "plane": "host",
+        "direction": "isolates",
+        "source": "isolate_declaration",
+        "observation": {
+          "observation_kind": "static_composed",
+          "confidence": "high",
+          "evidence": [
+            { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+          ]
+        }
+      }
+    ],
+    "runtime_service_graph_availability": "uncollected"
+  },
+  "prompt_pipeline": {
+    "availability": "present",
+    "prompt_mode_effective": "metadata",
+    "assembly_confidence": "static_inferred",
+    "system_prompt_service_config": {
+      "include_harness_identity": true,
+      "include_runtime_context": true,
+      "has_persona_prefix": true,
+      "has_persona_suffix": false,
+      "tool_order": ["subagent", "<unlisted-tools>"]
+    },
+    "sections": [
+      {
+        "section_name": "harness:identity",
+        "owner_row_path": "system-prompt",
+        "scope_level": "global",
+        "preset_id": null,
+        "data_origin": "builtin_constant",
+        "declared_order": -1000,
+        "is_complete_override": false,
+        "is_dynamic_provider": false,
+        "stripped_by": [
+          {
+            "preset_id": "review-fictional",
+            "actor_row_path": "preset-review-fictional/scoped-filter",
+            "mechanism": "assemble_waterfall_strip"
+          }
+        ],
+        "shadowed_by": [],
+        "char_count_estimate": 49,
+        "token_estimate": 13,
+        "summary_excerpt": null,
+        "observation": {
+          "observation_kind": "static_declared",
+          "confidence": "high",
+          "evidence": [
+            { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-system-prompt/index.js" }
+          ]
+        }
+      },
+      {
+        "section_name": "fictional:diagram-guidance",
+        "owner_row_path": "fictional-diagram-tools",
+        "scope_level": "global",
+        "preset_id": null,
+        "data_origin": "bundle_static_code",
+        "declared_order": 520,
+        "is_complete_override": false,
+        "is_dynamic_provider": true,
+        "stripped_by": [],
+        "shadowed_by": [],
+        "char_count_estimate": null,
+        "token_estimate": null,
+        "summary_excerpt": null,
+        "observation": {
+          "observation_kind": "static_inferred",
+          "confidence": "low",
+          "evidence": [
+            { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-org/dsh-diagram-helper/index.js" }
+          ]
+        }
+      },
+      {
+        "section_name": "fictional:character-card",
+        "owner_row_path": "preset-review-fictional/scoped-filter",
+        "scope_level": "preset",
+        "preset_id": "review-fictional",
+        "data_origin": "dsh_home_private_unreadable",
+        "declared_order": 100,
+        "is_complete_override": false,
+        "is_dynamic_provider": true,
+        "stripped_by": [],
+        "shadowed_by": [],
+        "char_count_estimate": null,
+        "token_estimate": null,
+        "summary_excerpt": null,
+        "observation": {
+          "observation_kind": "static_inferred",
+          "confidence": "low",
+          "evidence": [
+            { "root_alias": "$DSH_WORKSPACE", "relative_path": "fictional-review-preset/cordis.patch.yml" }
+          ]
+        }
+      }
+    ],
+    "contexts": [
+      {
+        "context_name": "working-directory:current",
+        "owner_row_path": "system-prompt",
+        "scope_level": "global",
+        "preset_id": null,
+        "declared_order": 100,
+        "required": true,
+        "stripped_by": [
+          {
+            "preset_id": "review-fictional",
+            "actor_row_path": "preset-review-fictional/scoped-filter",
+            "mechanism": "config_declared_strip"
+          }
+        ],
+        "shadowed_by": [],
+        "observation": {
+          "observation_kind": "static_inferred",
+          "confidence": "medium",
+          "evidence": [
+            { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-system-prompt/index.js" }
+          ]
+        }
+      }
+    ],
+    "variables": [
+      {
+        "variable_name": "model",
+        "owner_row_path": "system-prompt",
+        "observation": {
+          "observation_kind": "static_inferred",
+          "confidence": "medium",
+          "evidence": [
+            { "root_alias": "$DSH_INSTALL", "relative_path": "node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml" }
+          ]
+        }
+      }
+    ]
+  },
+  "runtime_health": {
+    "availability": "present",
+    "processes": {
+      "availability": "present",
+      "match_status": "verified_running",
+      "items": [
+        {
+          "pid": 42420,
+          "process_name": "node",
+          "service_unit": "fictional-dsh-daemon",
+          "uptime_seconds": 8640,
+          "rss_mb": 192.5,
+          "identity_confidence": "launchd_label_verified"
+        }
+      ]
+    },
+    "schedules_and_heartbeats": {
+      "availability": "uncollected",
+      "uncollected_reason": "deferred_v0_3",
+      "scheduler_config_summary": null,
+      "items": []
+    },
+    "log_digest": {
+      "availability": "uncollected",
+      "raw_logs_exposed": false,
+      "error_groups": []
+    }
+  }
+}

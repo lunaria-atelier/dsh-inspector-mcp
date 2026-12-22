@@ -1,0 +1,150 @@
+{
+  "envelope_version": "0.2.0",
+  "tool": "get_sanitized_config",
+  "ok": true,
+  "snapshot": {
+    "snapshot_id": "snap_20261221T120000Z_a1b2c3d4e5f6",
+    "collected_at": "2026-12-21T12:00:00Z",
+    "age_seconds": 30,
+    "freshness": "fresh",
+    "completeness": "full",
+    "mode": "snapshot",
+    "last_refresh_attempt": {
+      "attempted_at": "2026-12-21T12:00:00Z",
+      "outcome": "succeeded",
+      "error_codes": []
+    }
+  },
+  "pagination": {
+    "page_size": 20,
+    "returned_count": 2,
+    "total_count": 2,
+    "has_more": false,
+    "next_cursor": null,
+    "sort_order": "canonical_row_path_asc"
+  },
+  "truncation": {
+    "truncated": false,
+    "max_chars": 12000,
+    "serialized_chars": 3358,
+    "omitted_items_count": 0,
+    "reason": null
+  },
+  "warnings": [
+    {
+      "code": "WARN_WHOLE_CONFIG_OVERRIDE_DROPPED_KEYS",
+      "severity": "warning",
+      "component": "loader_tree_and_presets",
+      "logical_target": "preset-standard",
+      "summary": "Profile patch replaces whole preset config and dropped previously declared field 'description'."
+    },
+    {
+      "code": "WARN_RUNTIME_STATE_UNAVAILABLE",
+      "severity": "warning",
+      "component": "loader_tree_and_presets",
+      "logical_target": "preset-standard/tool-pwsh",
+      "summary": "Static analysis cannot verify runtime activation or !!js evaluation outcomes."
+    }
+  ],
+  "error": null,
+  "data": {
+    "scope_resolved": "preset:standard",
+    "layer_stack": [
+      {
+        "layer_id": "bundle:@deepseek-ai/dsh-web-app",
+        "layer_order": 1,
+        "layer_kind": "bundle_patch",
+        "availability": "present"
+      },
+      {
+        "layer_id": "profile:web:cordis.patch.yml",
+        "layer_order": 4,
+        "layer_kind": "profile_patch",
+        "availability": "present"
+      }
+    ],
+    "rows": [
+      {
+        "canonical_row_path": "preset-standard",
+        "module_specifier": "@deepseek-ai/dsh-agent-preset",
+        "declared_by_layer": "bundle:@deepseek-ai/dsh-web-app",
+        "winning_config_layer": "profile:web:cordis.patch.yml",
+        "replaces_whole_config": true,
+        "dropped_config_keys_hint": ["description"],
+        "disabled_directive": false,
+        "lifecycle": {
+          "installed": "true",
+          "configured": "true",
+          "enabled": "true",
+          "runtime_verified": "unknown"
+        },
+        "runtime_application_state": "unknown",
+        "whitelisted_config": {
+          "policy_mode": "core_schema_allowlist",
+          "adapter_id": "core.agent_preset.v1",
+          "availability": "present",
+          "allowed_fields": {
+            "id": "standard",
+            "order": 1
+          },
+          "omitted_key_count": 1,
+          "withheld_dynamic_key_count": 0
+        }
+      },
+      {
+        "canonical_row_path": "preset-standard/tool-pwsh",
+        "module_specifier": "@deepseek-ai/dsh-tool-pwsh",
+        "declared_by_layer": "bundle:@deepseek-ai/dsh-web-app",
+        "winning_config_layer": "bundle:@deepseek-ai/dsh-web-app",
+        "replaces_whole_config": false,
+        "dropped_config_keys_hint": [],
+        "disabled_directive": {
+          "$kind": "cordis_js_expression",
+          "expression_class": "platform_check",
+          "raw_exposed": false,
+          "byte_length": 31,
+          "sha256_prefix": "deadbeef1234"
+        },
+        "lifecycle": {
+          "installed": "true",
+          "configured": "true",
+          "enabled": "conditional_js",
+          "runtime_verified": "unknown"
+        },
+        "runtime_application_state": "unknown",
+        "whitelisted_config": {
+          "policy_mode": "default_deny_unknown_plugin",
+          "adapter_id": null,
+          "availability": "redacted_by_policy",
+          "allowed_fields": {},
+          "omitted_key_count": 0,
+          "withheld_dynamic_key_count": 0
+        }
+      }
+    ],
+    "presets_policy": [
+      {
+        "preset_id": "standard",
+        "whole_config_overridden": true,
+        "tool_policy": {
+          "availability": "present",
+          "mounted_tool_rows": [
+            {
+              "canonical_row_path": "preset-standard/tool-pwsh",
+              "module_specifier": "@deepseek-ai/dsh-tool-pwsh",
+              "enabled_state": "conditional_js",
+              "disabled_subcapabilities": []
+            }
+          ],
+          "denied_global_tools": ["legacy_shell_v1"],
+          "allowed_global_tools": [],
+          "evidence_source": "preset_config",
+          "restriction_enforcement": "runtime_only",
+          "shadowed_tools": [],
+          "include_sources": [],
+          "tool_order": ["<unlisted-tools>"]
+        }
+      }
+    ]
+  }
+}

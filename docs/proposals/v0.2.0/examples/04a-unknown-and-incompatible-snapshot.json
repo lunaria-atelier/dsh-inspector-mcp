@@ -1,0 +1,291 @@
+{
+  "schema_version": "0.2.0",
+  "snapshot_format": "dsh-architecture-snapshot",
+  "header": {
+    "snapshot_id": "snap_20261221T122000Z_998877665544",
+    "parent_snapshot_id": null,
+    "collected_at": "2026-12-21T12:20:00Z",
+    "ttl_seconds": 3600,
+    "target_fingerprint": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "producer": {
+      "tool": "dsh-inspector-collector",
+      "collector_version": "0.2.0",
+      "collection_mode": "static_only",
+      "trigger": "manual_cli",
+      "duration_ms": 180
+    },
+    "target_scope": {
+      "profile_name": "web",
+      "layout_kind": "dsh_native_v2",
+      "platform": "darwin",
+      "roots_configured": ["$DSH_INSTALL", "$DSH_PROFILE"]
+    }
+  },
+  "completeness": "partial",
+  "components_status": [
+    {
+      "component": "installation",
+      "status": "succeeded",
+      "availability": "present",
+      "item_count": 1,
+      "collected_duration_ms": 15,
+      "evidence_sources": [{ "root_alias": "$DSH_INSTALL", "relative_path": "package.json" }],
+      "errors": []
+    },
+    {
+      "component": "profile_composition",
+      "status": "succeeded",
+      "availability": "present",
+      "item_count": 2,
+      "collected_duration_ms": 30,
+      "evidence_sources": [{ "root_alias": "$DSH_PROFILE", "relative_path": "package.json" }],
+      "errors": []
+    },
+    {
+      "component": "bundles_and_packages",
+      "status": "partial",
+      "availability": "present",
+      "item_count": 2,
+      "collected_duration_ms": 80,
+      "evidence_sources": [{ "root_alias": "$DSH_PROFILE", "relative_path": "package.json" }],
+      "errors": [
+        {
+          "code": "WARN_BUNDLE_SKIPPED",
+          "severity": "warning",
+          "component": "bundles_and_packages",
+          "logical_target": "@fictional-vendor/legacy-pack",
+          "summary": "Skipped due to incompatible engines.dsh version requirement against 0.2.2-rc.1."
+        }
+      ]
+    },
+    {
+      "component": "loader_tree_and_presets",
+      "status": "succeeded",
+      "availability": "present",
+      "item_count": 1,
+      "collected_duration_ms": 40,
+      "evidence_sources": [],
+      "errors": []
+    },
+    {
+      "component": "prompt_pipeline",
+      "status": "uncollected",
+      "availability": "uncollected",
+      "uncollected_reason": "deferred_v0_3",
+      "item_count": null,
+      "collected_duration_ms": 0,
+      "evidence_sources": [],
+      "errors": []
+    },
+    {
+      "component": "runtime_health",
+      "status": "unsupported",
+      "availability": "unsupported",
+      "item_count": null,
+      "collected_duration_ms": 0,
+      "evidence_sources": [],
+      "errors": []
+    }
+  ],
+  "environment": {
+    "installation": {
+      "availability": "present",
+      "dsh_version": "0.2.2-rc.1",
+      "version_source": "install_package_json",
+      "distribution_form": "npm_global",
+      "shipped_bundles": ["@deepseek-ai/dsh-base"],
+      "git_metadata": null,
+      "observation": {
+        "observation_kind": "static_declared",
+        "confidence": "high",
+        "evidence": [{ "root_alias": "$DSH_INSTALL", "relative_path": "package.json" }]
+      }
+    },
+    "active_profile": {
+      "profile_name": "web",
+      "selected_bundles": [
+        "@fictional-vendor/opaque-connector",
+        "@fictional-vendor/legacy-pack"
+      ],
+      "skipped_bundles": [
+        {
+          "bundle_name": "@fictional-vendor/legacy-pack",
+          "reason_code": "incompatible_version",
+          "summary": "Requires engines.dsh ^0.1.0 which does not satisfy runtime 0.2.2-rc.1."
+        }
+      ],
+      "root_cordis_yml_state": "empty_anchor",
+      "has_profile_patch": false,
+      "plugin_manager_dir": {
+        "present": false,
+        "logs_policy": "hardcoded_blacklisted"
+      },
+      "observation": {
+        "observation_kind": "static_declared",
+        "confidence": "high",
+        "evidence": [
+          { "root_alias": "$DSH_PROFILE", "relative_path": "package.json" }
+        ]
+      }
+    },
+    "workspaces": []
+  },
+  "packages": [
+    {
+      "package_key": "@fictional-vendor/opaque-connector@0.9.3#profile_installed",
+      "package_name": "@fictional-vendor/opaque-connector",
+      "version": "0.9.3",
+      "resolution_origin": "profile_installed",
+      "declarer": "profile",
+      "location": { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-vendor/opaque-connector" },
+      "is_bundle": true,
+      "adapter_support": "unknown_default_deny",
+      "manifest": {
+        "manifest_kind": "package_json",
+        "bundle_patches": ["cordis.patch.yml"],
+        "client_extension": null,
+        "supported_platforms": ["darwin", "linux"],
+        "exports_map": [{ "subpath": ".", "export_kind": "entry" }],
+        "engines_dsh": null,
+        "engines_node": ">=22.0.0",
+        "npm_dependencies": {
+          "dependencies": {},
+          "peer_dependencies": {},
+          "optional_dependencies": {}
+        },
+        "version_compatibility": {
+          "status": "unconstrained",
+          "checked_against_dsh_version": "0.2.2-rc.5",
+          "unmet_requirements": []
+        },
+        "locale_meta": {
+          "availability": "empty",
+          "title": null,
+          "description": null,
+          "detail_doc_declared": false
+        },
+        "static_exports": {
+          "availability": "present",
+          "symbols": [{ "name": "apply", "kind": "apply" }],
+          "runtime_registrations_status": "runtime_only"
+        },
+        "readme_meta": {
+          "present": true,
+          "byte_length": 4096,
+          "excerpt_policy": "disabled_by_default"
+        }
+      }
+    },
+    {
+      "package_key": "@fictional-vendor/legacy-pack@0.1.8#profile_installed",
+      "package_name": "@fictional-vendor/legacy-pack",
+      "version": "0.1.8",
+      "resolution_origin": "profile_installed",
+      "declarer": "profile",
+      "location": { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-vendor/legacy-pack" },
+      "is_bundle": true,
+      "adapter_support": "unsupported_version",
+      "manifest": {
+        "manifest_kind": "package_json",
+        "bundle_patches": ["cordis.patch.yml"],
+        "client_extension": null,
+        "supported_platforms": ["darwin", "linux"],
+        "exports_map": [{ "subpath": ".", "export_kind": "entry" }],
+        "engines_dsh": "^0.1.0",
+        "engines_node": null,
+        "npm_dependencies": {
+          "dependencies": {},
+          "peer_dependencies": {},
+          "optional_dependencies": {}
+        },
+        "version_compatibility": {
+          "status": "incompatible",
+          "checked_against_dsh_version": "0.2.2-rc.5",
+          "unmet_requirements": ["engines.dsh: ^0.1.0"]
+        },
+        "locale_meta": {
+          "availability": "empty",
+          "title": null,
+          "description": null,
+          "detail_doc_declared": false
+        },
+        "static_exports": {
+          "availability": "unsupported",
+          "symbols": [],
+          "runtime_registrations_status": "runtime_only"
+        },
+        "readme_meta": {
+          "present": false,
+          "byte_length": null,
+          "excerpt_policy": "disabled_by_default"
+        }
+      }
+    }
+  ],
+  "bundles": [
+    {
+      "bundle_name": "@fictional-vendor/opaque-connector",
+      "order_index": 0,
+      "resolution_origin": "profile_installed",
+      "resolved_version": "0.9.3",
+      "patch_files": [
+        { "root_alias": "$DSH_PROFILE", "relative_path": "node_modules/@fictional-vendor/opaque-connector/cordis.patch.yml" }
+      ],
+      "status": "loaded_static",
+      "inserted_row_ids": ["opaque-connector"],
+      "overridden_row_ids": []
+    },
+    {
+      "bundle_name": "@fictional-vendor/legacy-pack",
+      "order_index": 1,
+      "resolution_origin": "profile_installed",
+      "resolved_version": "0.1.8",
+      "patch_files": [],
+      "status": "skipped_incompatible",
+      "inserted_row_ids": [],
+      "overridden_row_ids": []
+    }
+  ],
+  "composition_layers": [],
+  "loader_rows": [],
+  "plugin_instances": [],
+  "presets": [],
+  "dependencies": {
+    "npm_package_edges": [],
+    "cordis_service_edges": [],
+    "runtime_service_graph_availability": "uncollected"
+  },
+  "prompt_pipeline": {
+    "availability": "uncollected",
+    "prompt_mode_effective": "metadata",
+    "assembly_confidence": "unavailable",
+    "system_prompt_service_config": {
+      "include_harness_identity": null,
+      "include_runtime_context": null,
+      "has_persona_prefix": null,
+      "has_persona_suffix": null,
+      "tool_order": []
+    },
+    "sections": [],
+    "contexts": [],
+    "variables": []
+  },
+  "runtime_health": {
+    "availability": "unsupported",
+    "processes": {
+      "availability": "unsupported",
+      "match_status": "unverifiable",
+      "items": []
+    },
+    "schedules_and_heartbeats": {
+      "availability": "unsupported",
+      "uncollected_reason": "not_applicable_to_layout",
+      "items": []
+    },
+    "log_digest": {
+      "availability": "unsupported",
+      "raw_logs_exposed": false,
+      "error_groups": []
+    }
+  }
+}

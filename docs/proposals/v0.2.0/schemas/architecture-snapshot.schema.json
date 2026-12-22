@@ -1,0 +1,1613 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lunaria-atelier.dev/dsh-inspector-mcp/v0.2.0/architecture-snapshot.schema.json",
+  "title": "dsh-inspector-mcp v0.2.0 Architecture Snapshot Schema",
+  "description": "Contract for persisted safe architecture snapshots exchanged between the offline Collector and the unprivileged Snapshot-first MCP Server. Encodes real DSH 3-tier + $DSH_HOME composition semantics without implementing v0.3.0 analyzers yet.",
+  "$ref": "#/$defs/ArchitectureSnapshot",
+  "$defs": {
+    "ArchitectureSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "snapshot_format",
+        "header",
+        "completeness",
+        "components_status",
+        "environment",
+        "packages",
+        "bundles",
+        "composition_layers",
+        "loader_rows",
+        "plugin_instances",
+        "presets",
+        "dependencies",
+        "prompt_pipeline",
+        "runtime_health"
+      ],
+      "properties": {
+        "schema_version": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+        "snapshot_format": { "const": "dsh-architecture-snapshot" },
+        "header": { "$ref": "#/$defs/SnapshotHeader" },
+        "completeness": {
+          "type": "string",
+          "enum": ["full", "partial"],
+          "description": "Only full or partial snapshots may be persisted as valid LKG snapshots. Total collection failures are recorded only in SnapshotStoreIndex.last_attempt."
+        },
+        "components_status": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": { "$ref": "#/$defs/ComponentStatusRecord" }
+        },
+        "environment": { "$ref": "#/$defs/EnvironmentSection" },
+        "packages": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": { "$ref": "#/$defs/PackageRecord" }
+        },
+        "bundles": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/BundleLayerRecord" }
+        },
+        "composition_layers": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/CompositionLayerRecord" }
+        },
+        "loader_rows": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": { "$ref": "#/$defs/LoaderRowRecord" }
+        },
+        "plugin_instances": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": { "$ref": "#/$defs/PluginInstanceStateRecord" }
+        },
+        "presets": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "$ref": "#/$defs/PresetRecord" }
+        },
+        "dependencies": { "$ref": "#/$defs/DependenciesSection" },
+        "prompt_pipeline": { "$ref": "#/$defs/PromptPipelineSection" },
+        "runtime_health": { "$ref": "#/$defs/RuntimeHealthSection" }
+      }
+    },
+    "SnapshotHeader": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "snapshot_id",
+        "parent_snapshot_id",
+        "collected_at",
+        "ttl_seconds",
+        "target_fingerprint",
+        "producer",
+        "target_scope"
+      ],
+      "properties": {
+        "snapshot_id": { "$ref": "common.schema.json#/$defs/SnapshotId" },
+        "parent_snapshot_id": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SnapshotId" },
+            { "type": "null" }
+          ]
+        },
+        "collected_at": { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
+        "ttl_seconds": { "type": "integer", "minimum": 60, "maximum": 604800 },
+        "target_fingerprint": { "$ref": "common.schema.json#/$defs/Sha256Digest" },
+        "producer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tool", "collector_version", "collection_mode", "trigger", "duration_ms"],
+          "properties": {
+            "tool": { "const": "dsh-inspector-collector" },
+            "collector_version": { "$ref": "common.schema.json#/$defs/SemVerString" },
+            "collection_mode": {
+              "type": "string",
+              "enum": ["static_only", "static_plus_proc", "static_plus_cordis_inspect"]
+            },
+            "trigger": {
+              "type": "string",
+              "enum": ["manual_cli", "scheduled_timer", "live_ephemeral"]
+            },
+            "duration_ms": { "type": "integer", "minimum": 0, "maximum": 3600000 }
+          }
+        },
+        "target_scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["profile_name", "layout_kind", "platform", "roots_configured"],
+          "properties": {
+            "profile_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+            "layout_kind": {
+              "type": "string",
+              "enum": ["dsh_native_v2", "legacy_v1_compat", "hybrid"]
+            },
+            "platform": {
+              "type": "string",
+              "enum": ["darwin", "linux", "win32", "unknown"]
+            },
+            "roots_configured": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 5,
+              "uniqueItems": true,
+              "items": { "$ref": "common.schema.json#/$defs/RootAlias" }
+            }
+          }
+        }
+      }
+    },
+    "ComponentStatusRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "component",
+        "status",
+        "availability",
+        "item_count",
+        "collected_duration_ms",
+        "evidence_sources",
+        "errors"
+      ],
+      "properties": {
+        "component": { "$ref": "common.schema.json#/$defs/ComponentId" },
+        "status": {
+          "type": "string",
+          "enum": ["succeeded", "partial", "failed", "uncollected", "unsupported"]
+        },
+        "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+        "uncollected_reason": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/UncollectedReason" },
+            { "type": "null" }
+          ]
+        },
+        "item_count": { "type": ["integer", "null"], "minimum": 0 },
+        "collected_duration_ms": { "type": "integer", "minimum": 0, "maximum": 3600000 },
+        "evidence_sources": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "common.schema.json#/$defs/EvidenceRef" }
+        },
+        "errors": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "common.schema.json#/$defs/SafeDiagnostic" }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "status": { "const": "failed" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "availability": { "const": "collection_failed" },
+              "errors": { "minItems": 1 }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "const": "succeeded" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "availability": {
+                "not": { "const": "collection_failed" }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "const": "uncollected" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "availability": { "const": "uncollected" },
+              "uncollected_reason": { "$ref": "common.schema.json#/$defs/UncollectedReason" }
+            },
+            "required": ["uncollected_reason"]
+          }
+        }
+      ]
+    },
+    "EnvironmentSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["installation", "active_profile", "workspaces"],
+      "properties": {
+        "installation": { "$ref": "#/$defs/InstallationInfo" },
+        "active_profile": { "$ref": "#/$defs/ActiveProfileInfo" },
+        "workspaces": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/WorkspaceRef" }
+        }
+      }
+    },
+    "InstallationInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "availability",
+        "dsh_version",
+        "version_source",
+        "distribution_form",
+        "shipped_bundles",
+        "git_metadata",
+        "observation"
+      ],
+      "properties": {
+        "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+        "dsh_version": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SemVerString" },
+            { "type": "null" }
+          ]
+        },
+        "version_source": {
+          "type": "string",
+          "enum": ["install_package_json", "runtime_api", "legacy_version_file", "unknown"]
+        },
+        "distribution_form": {
+          "type": "string",
+          "enum": ["npm_global", "source_checkout", "desktop_asar", "legacy_custom", "unknown"]
+        },
+        "shipped_bundles": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "$ref": "common.schema.json#/$defs/NpmPackageName" }
+        },
+        "git_metadata": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["availability", "branch", "commit_short", "is_dirty", "dirty_file_count"],
+              "properties": {
+                "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+                "branch": { "type": ["string", "null"], "maxLength": 64, "pattern": "^[A-Za-z0-9._/-]*$" },
+                "commit_short": { "type": ["string", "null"], "pattern": "^[0-9a-f]{7,40}$" },
+                "is_dirty": { "type": ["boolean", "null"] },
+                "dirty_file_count": { "type": ["integer", "null"], "minimum": 0 }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+      }
+    },
+    "ActiveProfileInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile_name",
+        "selected_bundles",
+        "skipped_bundles",
+        "root_cordis_yml_state",
+        "has_profile_patch",
+        "plugin_manager_dir",
+        "observation"
+      ],
+      "properties": {
+        "profile_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+        "selected_bundles": {
+          "type": "array",
+          "maxItems": 128,
+          "description": "Ordered list from profile package.json dsh.profile.bundles.",
+          "items": { "$ref": "common.schema.json#/$defs/NpmPackageName" }
+        },
+        "skipped_bundles": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["bundle_name", "reason_code", "summary"],
+            "properties": {
+              "bundle_name": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+              "reason_code": {
+                "type": "string",
+                "enum": [
+                  "not_found",
+                  "missing_bundle_declaration",
+                  "unsupported_platform",
+                  "incompatible_version",
+                  "invalid_patch",
+                  "unknown"
+                ]
+              },
+              "summary": { "$ref": "common.schema.json#/$defs/SafeSummaryText" }
+            }
+          }
+        },
+        "root_cordis_yml_state": {
+          "type": "string",
+          "enum": ["empty_anchor", "non_empty_writeback", "missing", "unreadable"]
+        },
+        "has_profile_patch": { "type": "boolean" },
+        "plugin_manager_dir": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Presence indicator only; .plugin-manager/** (including connection and pnpm logs) is hardcoded blacklisted.",
+          "required": ["present", "logs_policy"],
+          "properties": {
+            "present": { "type": "boolean" },
+            "logs_policy": { "const": "hardcoded_blacklisted" }
+          }
+        },
+        "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+      }
+    },
+    "WorkspaceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workspace_alias", "linked_packages", "observation"],
+      "properties": {
+        "workspace_alias": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+        "linked_packages": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "$ref": "common.schema.json#/$defs/NpmPackageName" }
+        },
+        "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+      }
+    },
+    "PackageRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "package_key",
+        "package_name",
+        "version",
+        "resolution_origin",
+        "declarer",
+        "location",
+        "is_bundle",
+        "adapter_support",
+        "manifest"
+      ],
+      "properties": {
+        "package_key": {
+          "type": "string",
+          "maxLength": 280,
+          "pattern": "^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*@[A-Za-z0-9.+_-]+#[a-z_]+$"
+        },
+        "package_name": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+        "version": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SemVerString" },
+            { "type": "null" }
+          ]
+        },
+        "resolution_origin": {
+          "type": "string",
+          "enum": ["shipped", "profile_installed", "local_linked", "missing"]
+        },
+        "declarer": {
+          "type": "string",
+          "enum": ["installation", "profile", "bundle_transitive", "unknown"]
+        },
+        "location": { "$ref": "common.schema.json#/$defs/EvidenceRef" },
+        "is_bundle": { "type": "boolean" },
+        "adapter_support": {
+          "type": "string",
+          "enum": ["native_adapter", "unknown_default_deny", "unsupported_version"]
+        },
+        "manifest": { "$ref": "#/$defs/PackageManifestSummary" }
+      }
+    },
+    "PackageManifestSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifest_kind",
+        "bundle_patches",
+        "client_extension",
+        "supported_platforms",
+        "exports_map",
+        "engines_dsh",
+        "engines_node",
+        "npm_dependencies",
+        "version_compatibility",
+        "locale_meta",
+        "static_exports",
+        "readme_meta"
+      ],
+      "properties": {
+        "manifest_kind": {
+          "type": "string",
+          "enum": ["package_json", "legacy_manifest", "missing"]
+        },
+        "bundle_patches": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "common.schema.json#/$defs/SafeRelativePosixPath" }
+        },
+        "client_extension": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Static declaration from package.json#dsh.client (Web/Client-side Cordis service dependencies).",
+              "required": ["platform", "inject"],
+              "properties": {
+                "platform": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                "immediately": { "type": ["boolean", "null"] },
+                "inject": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+                },
+                "external": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+                }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "supported_platforms": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "enum": ["darwin", "linux", "win32", "freebsd", "openbsd"]
+          }
+        },
+        "exports_map": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["subpath", "export_kind"],
+            "properties": {
+              "subpath": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "export_kind": {
+                "type": "string",
+                "enum": ["entry", "subpath_plugin", "locale", "icon", "client", "package_json", "other"]
+              }
+            }
+          }
+        },
+        "engines_dsh": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SemVerRange" },
+            { "type": "null" }
+          ]
+        },
+        "engines_node": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SemVerRange" },
+            { "type": "null" }
+          ]
+        },
+        "npm_dependencies": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dependencies", "peer_dependencies", "optional_dependencies"],
+          "properties": {
+            "dependencies": { "$ref": "#/$defs/DependencyRangeMap" },
+            "peer_dependencies": { "$ref": "#/$defs/DependencyRangeMap" },
+            "optional_dependencies": { "$ref": "#/$defs/DependencyRangeMap" }
+          }
+        },
+        "version_compatibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "checked_against_dsh_version", "unmet_requirements"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": ["compatible", "incompatible", "unconstrained", "unknown"]
+            },
+            "checked_against_dsh_version": {
+              "oneOf": [
+                { "$ref": "common.schema.json#/$defs/SemVerString" },
+                { "type": "null" }
+              ]
+            },
+            "unmet_requirements": {
+              "type": "array",
+              "maxItems": 16,
+              "items": { "type": "string", "maxLength": 160 }
+            }
+          }
+        },
+        "locale_meta": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["availability", "title", "description", "detail_doc_declared"],
+          "properties": {
+            "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+            "title": { "type": ["string", "null"], "maxLength": 120 },
+            "description": { "type": ["string", "null"], "maxLength": 240 },
+            "detail_doc_declared": { "type": "boolean" }
+          }
+        },
+        "static_exports": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["availability", "symbols", "runtime_registrations_status"],
+          "properties": {
+            "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+            "symbols": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "kind"],
+                "properties": {
+                  "name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                  "kind": {
+                    "type": "string",
+                    "enum": ["apply", "inject", "Config", "name", "class", "function", "const", "type"]
+                  }
+                }
+              }
+            },
+            "runtime_registrations_status": { "const": "runtime_only" }
+          }
+        },
+        "readme_meta": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["present", "byte_length", "excerpt_policy"],
+          "properties": {
+            "present": { "type": "boolean" },
+            "byte_length": { "type": ["integer", "null"], "minimum": 0 },
+            "excerpt_policy": {
+              "type": "string",
+              "enum": ["disabled_by_default", "operator_opt_in_enabled"]
+            }
+          }
+        }
+      }
+    },
+    "DependencyRangeMap": {
+      "type": "object",
+      "maxProperties": 128,
+      "propertyNames": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+      "additionalProperties": { "$ref": "common.schema.json#/$defs/SemVerRange" }
+    },
+    "BundleLayerRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bundle_name",
+        "order_index",
+        "resolution_origin",
+        "resolved_version",
+        "patch_files",
+        "status",
+        "inserted_row_ids",
+        "overridden_row_ids"
+      ],
+      "properties": {
+        "bundle_name": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+        "order_index": { "type": "integer", "minimum": 0 },
+        "resolution_origin": {
+          "type": "string",
+          "enum": ["shipped", "profile_installed", "local_linked", "missing"]
+        },
+        "resolved_version": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SemVerString" },
+            { "type": "null" }
+          ]
+        },
+        "patch_files": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "common.schema.json#/$defs/EvidenceRef" }
+        },
+        "status": {
+          "type": "string",
+          "enum": ["loaded_static", "skipped_incompatible", "skipped_platform", "skipped_missing", "failed_parse"]
+        },
+        "inserted_row_ids": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "$ref": "common.schema.json#/$defs/LoaderRowId" }
+        },
+        "overridden_row_ids": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "$ref": "common.schema.json#/$defs/LoaderRowId" }
+        }
+      }
+    },
+    "CompositionLayerRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layer_id", "layer_order", "layer_kind", "availability", "source_ref", "operations"],
+      "properties": {
+        "layer_id": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+        "layer_order": { "type": "integer", "minimum": 0 },
+        "layer_kind": {
+          "type": "string",
+          "enum": ["root_cordis_yml", "bundle_patch", "profile_patch", "cli_overlay"]
+        },
+        "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+        "source_ref": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/EvidenceRef" },
+            { "type": "null" }
+          ]
+        },
+        "operations": {
+          "type": "array",
+          "maxItems": 512,
+          "items": { "$ref": "#/$defs/PatchOperationRecord" }
+        }
+      }
+    },
+    "PatchOperationRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op_index",
+        "op_kind",
+        "target_row_path",
+        "replaces_whole_config",
+        "supplied_fields",
+        "unmatched_target"
+      ],
+      "properties": {
+        "op_index": { "type": "integer", "minimum": 0 },
+        "op_kind": {
+          "type": "string",
+          "enum": ["insert", "insert_into_group", "override", "disable_toggle"]
+        },
+        "target_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+        "asserted_module": { "type": ["string", "null"], "maxLength": 256 },
+        "replaces_whole_config": { "type": "boolean" },
+        "supplied_fields": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "enum": ["id", "name", "config", "disabled", "group", "inject", "intercept", "isolate", "insert"]
+          }
+        },
+        "dropped_config_keys_hint": {
+          "type": "array",
+          "maxItems": 64,
+          "description": "Keys present in prior layer config that were dropped when replaces_whole_config=true. Key names must pass SafeConfigKey.",
+          "items": { "$ref": "common.schema.json#/$defs/SafeConfigKey" }
+        },
+        "unmatched_target": { "type": "boolean" }
+      }
+    },
+    "LoaderRowRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonical_row_path",
+        "raw_row_id",
+        "module_specifier",
+        "resolved_package_name",
+        "subpath_export",
+        "placement",
+        "parent_row_path",
+        "preset_id",
+        "is_group",
+        "declared_by_layer",
+        "overridden_by_layers",
+        "winning_config_layer",
+        "disabled_directive",
+        "cordis_wiring",
+        "whitelisted_config",
+        "observation"
+      ],
+      "properties": {
+        "canonical_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+        "raw_row_id": { "$ref": "common.schema.json#/$defs/LoaderRowId" },
+        "module_specifier": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "resolved_package_name": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+            { "type": "null" }
+          ]
+        },
+        "subpath_export": { "type": ["string", "null"], "maxLength": 128 },
+        "placement": {
+          "type": "string",
+          "enum": ["host_root", "group_child", "preset_scoped"]
+        },
+        "parent_row_path": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+            { "type": "null" }
+          ]
+        },
+        "preset_id": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/PresetId" },
+            { "type": "null" }
+          ]
+        },
+        "is_group": { "type": "boolean" },
+        "declared_by_layer": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+        "overridden_by_layers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+        },
+        "winning_config_layer": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+            { "type": "null" }
+          ]
+        },
+        "disabled_directive": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "null" },
+            { "$ref": "common.schema.json#/$defs/JsExpressionRef" }
+          ]
+        },
+        "cordis_wiring": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["inject_declared", "isolate_services", "has_intercept"],
+          "properties": {
+            "inject_declared": {
+              "type": "array",
+              "maxItems": 64,
+              "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+            },
+            "isolate_services": {
+              "type": "object",
+              "maxProperties": 32,
+              "propertyNames": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+              "additionalProperties": {
+                "oneOf": [
+                  { "type": "boolean" },
+                  { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+                ]
+              }
+            },
+            "has_intercept": { "type": "boolean" }
+          }
+        },
+        "whitelisted_config": { "$ref": "common.schema.json#/$defs/WhitelistedConfigBlock" },
+        "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+      }
+    },
+    "PluginInstanceStateRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "static_instance_key",
+        "runtime_entry_id",
+        "canonical_row_path",
+        "package_name",
+        "subpath_export",
+        "preset_id",
+        "runtime_evidence_present",
+        "lifecycle",
+        "effective_stage",
+        "runtime_application_state",
+        "observation"
+      ],
+      "properties": {
+        "static_instance_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 280,
+          "pattern": "^inst:[A-Za-z0-9_.:/@-]+$"
+        },
+        "runtime_entry_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "canonical_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+        "package_name": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+            { "type": "null" }
+          ]
+        },
+        "subpath_export": { "type": ["string", "null"], "maxLength": 128 },
+        "preset_id": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/PresetId" },
+            { "type": "null" }
+          ]
+        },
+        "runtime_evidence_present": { "type": "boolean" },
+        "lifecycle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["installed", "configured", "enabled", "runtime_verified"],
+          "properties": {
+            "installed": { "type": "string", "enum": ["true", "false", "unknown"] },
+            "configured": { "type": "string", "enum": ["true", "false", "unknown"] },
+            "enabled": { "type": "string", "enum": ["true", "false", "conditional_js", "unknown"] },
+            "runtime_verified": { "type": "string", "enum": ["true", "false", "unknown"] }
+          }
+        },
+        "effective_stage": {
+          "type": "string",
+          "enum": ["installed", "configured", "enabled", "runtime_verified", "disabled", "unknown"]
+        },
+        "runtime_application_state": {
+          "type": "string",
+          "enum": ["applied", "restart_required", "overridden", "failed", "unknown"]
+        },
+        "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "runtime_evidence_present": { "const": false } },
+            "required": ["runtime_evidence_present"]
+          },
+          "then": {
+            "properties": {
+              "runtime_entry_id": { "type": "null" },
+              "lifecycle": {
+                "properties": {
+                  "runtime_verified": { "const": "unknown" }
+                }
+              },
+              "runtime_application_state": { "const": "unknown" }
+            }
+          }
+        }
+      ]
+    },
+    "PresetRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "preset_id",
+        "loader_row_id",
+        "name",
+        "description",
+        "order",
+        "declared_by_layer",
+        "overridden_by_layers",
+        "whole_config_overridden",
+        "enabled_state",
+        "scoped_plugins",
+        "tool_policy",
+        "observation"
+      ],
+      "properties": {
+        "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" },
+        "loader_row_id": { "$ref": "common.schema.json#/$defs/LoaderRowId" },
+        "name": { "type": ["string", "null"], "maxLength": 120 },
+        "description": { "type": ["string", "null"], "maxLength": 240 },
+        "order": { "type": ["number", "null"] },
+        "declared_by_layer": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+        "overridden_by_layers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+        },
+        "whole_config_overridden": { "type": "boolean" },
+        "enabled_state": {
+          "type": "string",
+          "enum": ["true", "false", "conditional_js", "unknown"]
+        },
+        "scoped_plugins": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["canonical_row_path", "raw_row_id", "module_specifier", "enabled_state"],
+            "properties": {
+              "canonical_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "raw_row_id": { "$ref": "common.schema.json#/$defs/LoaderRowId" },
+              "module_specifier": { "type": "string", "maxLength": 256 },
+              "enabled_state": {
+                "type": "string",
+                "enum": ["true", "false", "conditional_js", "unknown"]
+              }
+            }
+          }
+        },
+        "tool_policy": { "$ref": "#/$defs/PresetToolPolicy" },
+        "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+      }
+    },
+    "PresetToolPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "3-layer preset tool governance: (1) static mounted_tool_rows, (2) ctx.tools.restrict allow/deny declarations with evidence_source, (3) preset-scoped shadowed_tools.",
+      "required": [
+        "availability",
+        "mounted_tool_rows",
+        "denied_global_tools",
+        "allowed_global_tools",
+        "evidence_source",
+        "restriction_enforcement",
+        "shadowed_tools",
+        "include_sources",
+        "tool_order"
+      ],
+      "properties": {
+        "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+        "mounted_tool_rows": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["canonical_row_path", "module_specifier", "enabled_state", "disabled_subcapabilities"],
+            "properties": {
+              "canonical_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "module_specifier": { "type": "string", "maxLength": 256 },
+              "enabled_state": {
+                "type": "string",
+                "enum": ["true", "false", "conditional_js", "unknown"]
+              },
+              "disabled_subcapabilities": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+              }
+            }
+          }
+        },
+        "denied_global_tools": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "$ref": "common.schema.json#/$defs/ToolPatternIdentifier" }
+        },
+        "allowed_global_tools": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "$ref": "common.schema.json#/$defs/ToolPatternIdentifier" }
+        },
+        "evidence_source": {
+          "type": "string",
+          "enum": ["preset_config", "plugin_static_ast", "plugin_runtime", "none", "unknown"]
+        },
+        "restriction_enforcement": {
+          "type": "string",
+          "enum": ["static_mount_only", "runtime_only", "runtime_verified"]
+        },
+        "shadowed_tools": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tool_name", "shadowing_row_path", "evidence_source", "override_summary"],
+            "properties": {
+              "tool_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+              "shadowing_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "evidence_source": {
+                "type": "string",
+                "enum": ["preset_config", "plugin_static_ast", "plugin_runtime", "unknown"]
+              },
+              "override_summary": {
+                "oneOf": [
+                  { "$ref": "common.schema.json#/$defs/SafeSummaryText" },
+                  { "type": "null" }
+                ]
+              }
+            }
+          }
+        },
+        "include_sources": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" }
+        },
+        "tool_order": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        }
+      }
+    },
+    "DependenciesSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["npm_package_edges", "cordis_service_edges", "runtime_service_graph_availability"],
+      "properties": {
+        "npm_package_edges": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from_package", "to_package", "kind", "version_range"],
+            "properties": {
+              "from_package": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+              "to_package": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+              "kind": {
+                "type": "string",
+                "enum": ["dependency", "peer_dependency", "optional_dependency"]
+              },
+              "version_range": { "$ref": "common.schema.json#/$defs/SemVerRange" }
+            }
+          }
+        },
+        "cordis_service_edges": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["row_path", "service_name", "plane", "direction", "source", "observation"],
+            "properties": {
+              "row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "service_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+              "plane": {
+                "type": "string",
+                "enum": ["host", "client"]
+              },
+              "direction": {
+                "type": "string",
+                "enum": ["inject_required", "inject_optional", "provides", "isolates"]
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "patch_inject",
+                  "static_export_inject",
+                  "manifest_client_inject",
+                  "isolate_declaration",
+                  "runtime_inspect"
+                ]
+              },
+              "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+            }
+          }
+        },
+        "runtime_service_graph_availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" }
+      }
+    },
+    "PromptScopeStripRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preset_id", "actor_row_path", "mechanism"],
+      "properties": {
+        "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" },
+        "actor_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+        "mechanism": {
+          "type": "string",
+          "enum": [
+            "assemble_waterfall_strip",
+            "suppress_runtime_context",
+            "complete_section_supersede",
+            "config_declared_strip"
+          ]
+        }
+      }
+    },
+    "PromptScopeShadowRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preset_id", "actor_row_path"],
+      "properties": {
+        "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" },
+        "actor_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" }
+      }
+    },
+    "PromptPipelineSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "availability",
+        "prompt_mode_effective",
+        "assembly_confidence",
+        "system_prompt_service_config",
+        "sections",
+        "contexts",
+        "variables"
+      ],
+      "properties": {
+        "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+        "prompt_mode_effective": {
+          "type": "string",
+          "enum": ["metadata", "summary_opt_in"]
+        },
+        "assembly_confidence": {
+          "type": "string",
+          "enum": ["static_inferred", "runtime_verified", "unavailable"]
+        },
+        "system_prompt_service_config": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "include_harness_identity",
+            "include_runtime_context",
+            "has_persona_prefix",
+            "has_persona_suffix",
+            "tool_order"
+          ],
+          "properties": {
+            "include_harness_identity": { "type": ["boolean", "null"] },
+            "include_runtime_context": { "type": ["boolean", "null"] },
+            "has_persona_prefix": { "type": ["boolean", "null"] },
+            "has_persona_suffix": { "type": ["boolean", "null"] },
+            "tool_order": {
+              "type": "array",
+              "maxItems": 128,
+              "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        },
+        "sections": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "section_name",
+              "owner_row_path",
+              "scope_level",
+              "preset_id",
+              "data_origin",
+              "declared_order",
+              "is_complete_override",
+              "is_dynamic_provider",
+              "stripped_by",
+              "shadowed_by",
+              "char_count_estimate",
+              "token_estimate",
+              "observation"
+            ],
+            "properties": {
+              "section_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+              "owner_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "scope_level": {
+                "type": "string",
+                "enum": ["global", "preset"]
+              },
+              "preset_id": {
+                "oneOf": [
+                  { "$ref": "common.schema.json#/$defs/PresetId" },
+                  { "type": "null" }
+                ]
+              },
+              "data_origin": {
+                "type": "string",
+                "enum": [
+                  "builtin_constant",
+                  "inline_patch_config",
+                  "bundle_static_code",
+                  "dsh_home_private_unreadable",
+                  "dynamic_runtime"
+                ]
+              },
+              "declared_order": { "type": ["number", "null"] },
+              "is_complete_override": { "type": ["boolean", "null"] },
+              "is_dynamic_provider": { "type": ["boolean", "null"] },
+              "stripped_by": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "$ref": "#/$defs/PromptScopeStripRef" }
+              },
+              "shadowed_by": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "$ref": "#/$defs/PromptScopeShadowRef" }
+              },
+              "char_count_estimate": { "type": ["integer", "null"], "minimum": 0 },
+              "token_estimate": { "type": ["integer", "null"], "minimum": 0 },
+              "summary_excerpt": {
+                "oneOf": [
+                  { "type": "null" },
+                  { "$ref": "common.schema.json#/$defs/SafeSummaryText" }
+                ]
+              },
+              "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": { "scope_level": { "const": "global" } },
+                  "required": ["scope_level"]
+                },
+                "then": {
+                  "properties": { "preset_id": { "type": "null" } }
+                }
+              },
+              {
+                "if": {
+                  "properties": { "scope_level": { "const": "preset" } },
+                  "required": ["scope_level"]
+                },
+                "then": {
+                  "properties": { "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" } }
+                }
+              },
+              {
+                "if": {
+                  "properties": { "data_origin": { "const": "dsh_home_private_unreadable" } },
+                  "required": ["data_origin"]
+                },
+                "then": {
+                  "properties": {
+                    "char_count_estimate": { "type": "null" },
+                    "token_estimate": { "type": "null" },
+                    "summary_excerpt": { "type": "null" }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "contexts": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "context_name",
+              "owner_row_path",
+              "scope_level",
+              "preset_id",
+              "declared_order",
+              "required",
+              "stripped_by",
+              "shadowed_by",
+              "observation"
+            ],
+            "properties": {
+              "context_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+              "owner_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "scope_level": {
+                "type": "string",
+                "enum": ["global", "preset"]
+              },
+              "preset_id": {
+                "oneOf": [
+                  { "$ref": "common.schema.json#/$defs/PresetId" },
+                  { "type": "null" }
+                ]
+              },
+              "declared_order": { "type": ["number", "null"] },
+              "required": { "type": ["boolean", "null"] },
+              "stripped_by": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "$ref": "#/$defs/PromptScopeStripRef" }
+              },
+              "shadowed_by": {
+                "type": "array",
+                "maxItems": 32,
+                "items": { "$ref": "#/$defs/PromptScopeShadowRef" }
+              },
+              "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": { "scope_level": { "const": "global" } },
+                  "required": ["scope_level"]
+                },
+                "then": {
+                  "properties": { "preset_id": { "type": "null" } }
+                }
+              },
+              {
+                "if": {
+                  "properties": { "scope_level": { "const": "preset" } },
+                  "required": ["scope_level"]
+                },
+                "then": {
+                  "properties": { "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" } }
+                }
+              }
+            ]
+          }
+        },
+        "variables": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variable_name", "owner_row_path", "observation"],
+            "properties": {
+              "variable_name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,63}$"
+              },
+              "owner_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+            }
+          }
+        }
+      }
+    },
+    "RuntimeHealthSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["availability", "processes", "schedules_and_heartbeats", "log_digest"],
+      "properties": {
+        "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+        "processes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["availability", "match_status", "items"],
+          "properties": {
+            "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+            "match_status": {
+              "type": "string",
+              "enum": ["verified_running", "not_matched", "unverifiable"]
+            },
+            "items": {
+              "type": "array",
+              "maxItems": 16,
+              "items": { "$ref": "#/$defs/ProcessRecord" }
+            }
+          }
+        },
+        "schedules_and_heartbeats": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Reserved for v0.3.0 scheduler adapter (e.g., dsh-proactive v2 alarms/config/state metadata). Prompt text fields are unconditionally redacted_by_policy.",
+          "required": ["availability", "uncollected_reason", "items"],
+          "properties": {
+            "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+            "uncollected_reason": {
+              "oneOf": [
+                { "$ref": "common.schema.json#/$defs/UncollectedReason" },
+                { "type": "null" }
+              ]
+            },
+            "scheduler_config_summary": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "enabled",
+                    "max_deliveries_per_day",
+                    "quiet_hours_configured",
+                    "time_zone",
+                    "silent_wake_compaction",
+                    "daily_delivered_count",
+                    "default_prompt_policy"
+                  ],
+                  "properties": {
+                    "enabled": { "type": ["boolean", "null"] },
+                    "max_deliveries_per_day": { "type": ["integer", "null"], "minimum": 0 },
+                    "quiet_hours_configured": { "type": ["boolean", "null"] },
+                    "time_zone": { "type": ["string", "null"], "maxLength": 64 },
+                    "silent_wake_compaction": { "type": ["boolean", "null"] },
+                    "daily_delivered_count": { "type": ["integer", "null"], "minimum": 0 },
+                    "default_prompt_policy": { "const": "redacted_by_policy" }
+                  }
+                },
+                { "type": "null" }
+              ]
+            },
+            "items": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "job_id",
+                  "kind",
+                  "enabled",
+                  "status",
+                  "next_due_at",
+                  "last_run_at",
+                  "run_count",
+                  "prompt_payload_policy",
+                  "observation"
+                ],
+                "properties": {
+                  "job_id": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                  "kind": {
+                    "type": "string",
+                    "enum": ["cron", "one_shot", "interval", "heartbeat", "unknown"]
+                  },
+                  "enabled": { "type": ["boolean", "null"] },
+                  "trigger_expr": { "type": ["string", "null"], "maxLength": 128 },
+                  "jitter_seconds": { "type": ["integer", "null"], "minimum": 0 },
+                  "respect_quiet_hours": { "type": ["boolean", "null"] },
+                  "time_zone": { "type": ["string", "null"], "maxLength": 64 },
+                  "status": {
+                    "type": "string",
+                    "enum": ["scheduled", "overdue", "in-flight", "completed", "ok", "error", "unknown"]
+                  },
+                  "next_due_at": {
+                    "oneOf": [
+                      { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "last_run_at": {
+                    "oneOf": [
+                      { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "run_count": { "type": ["integer", "null"], "minimum": 0 },
+                  "target_mode": { "type": ["string", "null"], "maxLength": 64 },
+                  "prompt_payload_policy": { "const": "redacted_by_policy" },
+                  "observation": { "$ref": "common.schema.json#/$defs/ObservationMeta" }
+                }
+              }
+            }
+          }
+        },
+        "log_digest": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["availability", "raw_logs_exposed", "error_groups"],
+          "properties": {
+            "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+            "raw_logs_exposed": { "const": false },
+            "error_groups": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["error_category", "level", "component", "count", "last_seen_at"],
+                "properties": {
+                  "error_category": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                  "level": {
+                    "type": "string",
+                    "enum": ["INFO", "WARN", "ERROR", "CRITICAL"]
+                  },
+                  "component": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                  "count": { "type": "integer", "minimum": 1 },
+                  "last_seen_at": {
+                    "oneOf": [
+                      { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
+                      { "type": "null" }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ProcessRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Strict P0-3 projection: MUST NOT contain argv, command line hints, or environment variables. service_unit holds only the operator-mapped safe logical alias, never raw owner-identifying daemon labels.",
+      "required": ["pid", "process_name", "service_unit", "uptime_seconds", "rss_mb", "identity_confidence"],
+      "properties": {
+        "pid": { "type": "integer", "minimum": 1 },
+        "process_name": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$" },
+        "service_unit": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+            { "type": "null" }
+          ]
+        },
+        "uptime_seconds": { "type": ["integer", "null"], "minimum": 0 },
+        "rss_mb": { "type": ["number", "null"], "minimum": 0 },
+        "identity_confidence": {
+          "type": "string",
+          "enum": ["launchd_label_verified", "systemd_unit_verified", "pid_file_verified", "unverifiable"]
+        }
+      }
+    },
+    "SnapshotStoreIndex": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Atomic index file (index.json) maintained by the Collector inside the snapshot store directory.",
+      "required": [
+        "schema_version",
+        "latest_valid_snapshot_id",
+        "previous_valid_snapshot_id",
+        "last_attempt",
+        "retention_policy",
+        "history"
+      ],
+      "properties": {
+        "schema_version": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+        "latest_valid_snapshot_id": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SnapshotId" },
+            { "type": "null" }
+          ]
+        },
+        "previous_valid_snapshot_id": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SnapshotId" },
+            { "type": "null" }
+          ]
+        },
+        "last_attempt": { "$ref": "#/$defs/RefreshAttemptRecord" },
+        "retention_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_snapshots", "max_age_days"],
+          "properties": {
+            "max_snapshots": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "max_age_days": { "type": "integer", "minimum": 1, "maximum": 365 }
+          }
+        },
+        "history": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "snapshot_id",
+              "filename",
+              "sha256",
+              "collected_at",
+              "ttl_seconds",
+              "completeness",
+              "target_fingerprint",
+              "dsh_version",
+              "byte_size"
+            ],
+            "properties": {
+              "snapshot_id": { "$ref": "common.schema.json#/$defs/SnapshotId" },
+              "filename": {
+                "type": "string",
+                "pattern": "^snap_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8,16}\\.json$"
+              },
+              "sha256": { "$ref": "common.schema.json#/$defs/Sha256Digest" },
+              "collected_at": { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
+              "ttl_seconds": { "type": "integer", "minimum": 60, "maximum": 604800 },
+              "completeness": { "type": "string", "enum": ["full", "partial"] },
+              "target_fingerprint": { "$ref": "common.schema.json#/$defs/Sha256Digest" },
+              "dsh_version": {
+                "oneOf": [
+                  { "$ref": "common.schema.json#/$defs/SemVerString" },
+                  { "type": "null" }
+                ]
+              },
+              "byte_size": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "RefreshAttemptRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempted_at", "outcome", "snapshot_id", "errors"],
+      "properties": {
+        "attempted_at": { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
+        "outcome": {
+          "type": "string",
+          "enum": ["succeeded", "partial_saved", "failed_kept_previous", "failed_no_valid_snapshot"]
+        },
+        "snapshot_id": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/SnapshotId" },
+            { "type": "null" }
+          ]
+        },
+        "errors": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "common.schema.json#/$defs/SafeDiagnostic" }
+        }
+      }
+    }
+  }
+}

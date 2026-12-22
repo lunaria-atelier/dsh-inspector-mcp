@@ -1,0 +1,425 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lunaria-atelier.dev/dsh-inspector-mcp/v0.2.0/mcp-tools.schema.json",
+  "title": "dsh-inspector-mcp v0.2.0 MCP Tool Input/Output Contracts",
+  "description": "Input and output contracts for all 7 Snapshot-first read-only MCP tools (5 evolved existing tools + list_snapshots + compare_snapshots). No tool parameter may enable live mode, expand collection scope, or disable security guardrails.",
+  "$defs": {
+    "CursorParam": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9_-]+$" },
+        { "type": "null" }
+      ]
+    },
+    "SnapshotIdParam": {
+      "oneOf": [
+        { "$ref": "common.schema.json#/$defs/SnapshotId" },
+        { "type": "null" }
+      ]
+    },
+    "GetDshTopologyInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshot_id": { "$ref": "#/$defs/SnapshotIdParam" },
+        "page_size": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 },
+        "cursor": { "$ref": "#/$defs/CursorParam" }
+      }
+    },
+    "GetDshTopologyData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dsh_version",
+        "distribution_form",
+        "profile_name",
+        "layout_kind",
+        "counts",
+        "bundles",
+        "presets_roster",
+        "plugin_instances_summary"
+      ],
+      "properties": {
+        "dsh_version": { "oneOf": [{ "$ref": "common.schema.json#/$defs/SemVerString" }, { "type": "null" }] },
+        "distribution_form": { "type": "string", "enum": ["npm_global", "source_checkout", "desktop_asar", "legacy_custom", "unknown"] },
+        "profile_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+        "layout_kind": { "type": "string", "enum": ["dsh_native_v2", "legacy_v1_compat", "hybrid"] },
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bundles", "skipped_bundles", "packages", "loader_rows", "plugin_instances", "presets"],
+          "properties": {
+            "bundles": { "type": "integer", "minimum": 0 },
+            "skipped_bundles": { "type": "integer", "minimum": 0 },
+            "packages": { "type": "integer", "minimum": 0 },
+            "loader_rows": { "type": "integer", "minimum": 0 },
+            "plugin_instances": { "type": "integer", "minimum": 0 },
+            "presets": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "bundles": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["bundle_name", "order_index", "resolution_origin", "resolved_version", "status"],
+            "properties": {
+              "bundle_name": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+              "order_index": { "type": "integer", "minimum": 0 },
+              "resolution_origin": { "type": "string", "enum": ["shipped", "profile_installed", "local_linked", "missing"] },
+              "resolved_version": { "oneOf": [{ "$ref": "common.schema.json#/$defs/SemVerString" }, { "type": "null" }] },
+              "status": { "type": "string", "enum": ["loaded_static", "skipped_incompatible", "skipped_platform", "skipped_missing", "failed_parse"] }
+            }
+          }
+        },
+        "presets_roster": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["preset_id", "loader_row_id", "order", "enabled_state", "scoped_plugin_count", "denied_global_tool_count"],
+            "properties": {
+              "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" },
+              "loader_row_id": { "$ref": "common.schema.json#/$defs/LoaderRowId" },
+              "order": { "type": ["number", "null"] },
+              "enabled_state": { "type": "string", "enum": ["true", "false", "conditional_js", "unknown"] },
+              "scoped_plugin_count": { "type": "integer", "minimum": 0 },
+              "denied_global_tool_count": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "plugin_instances_summary": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["static_instance_key", "canonical_row_path", "package_name", "effective_stage", "runtime_verified"],
+            "properties": {
+              "static_instance_key": { "type": "string", "maxLength": 280 },
+              "canonical_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "package_name": { "oneOf": [{ "$ref": "common.schema.json#/$defs/NpmPackageName" }, { "type": "null" }] },
+              "effective_stage": { "type": "string", "enum": ["installed", "configured", "enabled", "runtime_verified", "disabled", "unknown"] },
+              "runtime_verified": { "type": "string", "enum": ["true", "false", "unknown"] }
+            }
+          }
+        }
+      }
+    },
+    "GetDshTopologyResponse": {
+      "allOf": [
+        { "$ref": "response-envelope.schema.json#/$defs/ResponseEnvelopeBase" },
+        {
+          "properties": { "tool": { "const": "get_dsh_topology" } },
+          "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+          "then": { "properties": { "data": { "$ref": "#/$defs/GetDshTopologyData" } } }
+        }
+      ]
+    },
+    "GetSanitizedConfigInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "string",
+          "default": "summary",
+          "maxLength": 256,
+          "pattern": "^(?:summary|bundles|core|all|(?:row|preset|bundle):[A-Za-z0-9@._:/-]+)$"
+        },
+        "snapshot_id": { "$ref": "#/$defs/SnapshotIdParam" },
+        "page_size": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 },
+        "cursor": { "$ref": "#/$defs/CursorParam" }
+      }
+    },
+    "GetSanitizedConfigData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope_resolved", "layer_stack", "rows", "presets_policy"],
+      "properties": {
+        "scope_resolved": { "type": "string", "maxLength": 256 },
+        "layer_stack": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["layer_id", "layer_order", "layer_kind", "availability"],
+            "properties": {
+              "layer_id": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+              "layer_order": { "type": "integer", "minimum": 0 },
+              "layer_kind": { "type": "string", "enum": ["root_cordis_yml", "bundle_patch", "profile_patch", "cli_overlay"] },
+              "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" }
+            }
+          }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "canonical_row_path",
+              "module_specifier",
+              "declared_by_layer",
+              "winning_config_layer",
+              "replaces_whole_config",
+              "dropped_config_keys_hint",
+              "disabled_directive",
+              "lifecycle",
+              "runtime_application_state",
+              "whitelisted_config"
+            ],
+            "properties": {
+              "canonical_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+              "module_specifier": { "type": "string", "maxLength": 256 },
+              "declared_by_layer": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+              "winning_config_layer": { "oneOf": [{ "$ref": "common.schema.json#/$defs/SafeIdentifier" }, { "type": "null" }] },
+              "replaces_whole_config": { "type": "boolean" },
+              "dropped_config_keys_hint": {
+                "type": "array",
+                "maxItems": 64,
+                "items": { "$ref": "common.schema.json#/$defs/SafeConfigKey" }
+              },
+              "disabled_directive": {
+                "oneOf": [
+                  { "type": "boolean" },
+                  { "type": "null" },
+                  { "$ref": "common.schema.json#/$defs/JsExpressionRef" }
+                ]
+              },
+              "lifecycle": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["installed", "configured", "enabled", "runtime_verified"],
+                "properties": {
+                  "installed": { "type": "string", "enum": ["true", "false", "unknown"] },
+                  "configured": { "type": "string", "enum": ["true", "false", "unknown"] },
+                  "enabled": { "type": "string", "enum": ["true", "false", "conditional_js", "unknown"] },
+                  "runtime_verified": { "type": "string", "enum": ["true", "false", "unknown"] }
+                }
+              },
+              "runtime_application_state": { "type": "string", "enum": ["applied", "restart_required", "overridden", "failed", "unknown"] },
+              "whitelisted_config": { "$ref": "common.schema.json#/$defs/WhitelistedConfigBlock" }
+            }
+          }
+        },
+        "presets_policy": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["preset_id", "whole_config_overridden", "tool_policy"],
+            "properties": {
+              "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" },
+              "whole_config_overridden": { "type": "boolean" },
+              "tool_policy": { "$ref": "architecture-snapshot.schema.json#/$defs/PresetToolPolicy" }
+            }
+          }
+        }
+      }
+    },
+    "GetSanitizedConfigResponse": {
+      "allOf": [
+        { "$ref": "response-envelope.schema.json#/$defs/ResponseEnvelopeBase" },
+        {
+          "properties": { "tool": { "const": "get_sanitized_config" } },
+          "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+          "then": { "properties": { "data": { "$ref": "#/$defs/GetSanitizedConfigData" } } }
+        }
+      ]
+    },
+    "GetPromptPipelineInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset_id": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/PresetId" }, { "type": "null" }]
+        },
+        "snapshot_id": { "$ref": "#/$defs/SnapshotIdParam" },
+        "page_size": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 },
+        "cursor": { "$ref": "#/$defs/CursorParam" }
+      }
+    },
+    "GetPromptPipelineData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["availability", "prompt_mode_effective", "assembly_confidence", "system_prompt_service_config", "sections", "contexts", "variables"],
+      "properties": {
+        "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+        "prompt_mode_effective": { "type": "string", "enum": ["metadata", "summary_opt_in"] },
+        "assembly_confidence": { "type": "string", "enum": ["static_inferred", "runtime_verified", "unavailable"] },
+        "system_prompt_service_config": { "$ref": "architecture-snapshot.schema.json#/$defs/PromptPipelineSection/properties/system_prompt_service_config" },
+        "sections": { "$ref": "architecture-snapshot.schema.json#/$defs/PromptPipelineSection/properties/sections" },
+        "contexts": { "$ref": "architecture-snapshot.schema.json#/$defs/PromptPipelineSection/properties/contexts" },
+        "variables": { "$ref": "architecture-snapshot.schema.json#/$defs/PromptPipelineSection/properties/variables" }
+      }
+    },
+    "GetPromptPipelineResponse": {
+      "allOf": [
+        { "$ref": "response-envelope.schema.json#/$defs/ResponseEnvelopeBase" },
+        {
+          "properties": { "tool": { "const": "get_prompt_pipeline" } },
+          "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+          "then": { "properties": { "data": { "$ref": "#/$defs/GetPromptPipelineData" } } }
+        }
+      ]
+    },
+    "GetRuntimeHealthInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshot_id": { "$ref": "#/$defs/SnapshotIdParam" },
+        "min_level": { "type": "string", "enum": ["INFO", "WARN", "ERROR", "CRITICAL"], "default": "WARN" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
+      }
+    },
+    "GetRuntimeHealthData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["availability", "processes", "schedules_and_heartbeats", "log_digest"],
+      "properties": {
+        "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+        "processes": { "$ref": "architecture-snapshot.schema.json#/$defs/RuntimeHealthSection/properties/processes" },
+        "schedules_and_heartbeats": { "$ref": "architecture-snapshot.schema.json#/$defs/RuntimeHealthSection/properties/schedules_and_heartbeats" },
+        "log_digest": { "$ref": "architecture-snapshot.schema.json#/$defs/RuntimeHealthSection/properties/log_digest" }
+      }
+    },
+    "GetRuntimeHealthResponse": {
+      "allOf": [
+        { "$ref": "response-envelope.schema.json#/$defs/ResponseEnvelopeBase" },
+        {
+          "properties": { "tool": { "const": "get_runtime_health" } },
+          "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+          "then": { "properties": { "data": { "$ref": "#/$defs/GetRuntimeHealthData" } } }
+        }
+      ]
+    },
+    "GetPluginSummaryInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target"],
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(?:#[A-Za-z0-9_./-]+)?$|^row:[A-Za-z0-9_.:/-]+$"
+        },
+        "snapshot_id": { "$ref": "#/$defs/SnapshotIdParam" }
+      }
+    },
+    "GetPluginSummaryData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["package", "mounted_instances", "readme_excerpt", "runtime_registrations_status"],
+      "properties": {
+        "package": { "$ref": "architecture-snapshot.schema.json#/$defs/PackageRecord" },
+        "mounted_instances": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "architecture-snapshot.schema.json#/$defs/PluginInstanceStateRecord" }
+        },
+        "readme_excerpt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["availability", "content"],
+          "properties": {
+            "availability": { "$ref": "common.schema.json#/$defs/AvailabilityStatus" },
+            "content": { "type": ["string", "null"], "maxLength": 3000 }
+          }
+        },
+        "runtime_registrations_status": { "const": "runtime_only" }
+      }
+    },
+    "GetPluginSummaryResponse": {
+      "allOf": [
+        { "$ref": "response-envelope.schema.json#/$defs/ResponseEnvelopeBase" },
+        {
+          "properties": { "tool": { "const": "get_plugin_summary" } },
+          "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+          "then": { "properties": { "data": { "$ref": "#/$defs/GetPluginSummaryData" } } }
+        }
+      ]
+    },
+    "ListSnapshotsInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 },
+        "cursor": { "$ref": "#/$defs/CursorParam" }
+      }
+    },
+    "ListSnapshotsData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["latest_valid_snapshot_id", "previous_valid_snapshot_id", "last_attempt", "snapshots"],
+      "properties": {
+        "latest_valid_snapshot_id": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/SnapshotId" }, { "type": "null" }]
+        },
+        "previous_valid_snapshot_id": {
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/SnapshotId" }, { "type": "null" }]
+        },
+        "last_attempt": { "$ref": "architecture-snapshot.schema.json#/$defs/RefreshAttemptRecord" },
+        "snapshots": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["snapshot_id", "collected_at", "completeness", "freshness", "target_fingerprint", "dsh_version"],
+            "properties": {
+              "snapshot_id": { "$ref": "common.schema.json#/$defs/SnapshotId" },
+              "collected_at": { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
+              "completeness": { "type": "string", "enum": ["full", "partial"] },
+              "freshness": { "type": "string", "enum": ["fresh", "stale_ttl_expired", "stale_due_to_failed_refresh"] },
+              "target_fingerprint": { "$ref": "common.schema.json#/$defs/Sha256Digest" },
+              "dsh_version": { "oneOf": [{ "$ref": "common.schema.json#/$defs/SemVerString" }, { "type": "null" }] }
+            }
+          }
+        }
+      }
+    },
+    "ListSnapshotsResponse": {
+      "allOf": [
+        { "$ref": "response-envelope.schema.json#/$defs/ResponseEnvelopeBase" },
+        {
+          "properties": { "tool": { "const": "list_snapshots" } },
+          "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+          "then": { "properties": { "data": { "$ref": "#/$defs/ListSnapshotsData" } } }
+        }
+      ]
+    },
+    "CompareSnapshotsInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["base_snapshot_id", "target_snapshot_id"],
+      "properties": {
+        "base_snapshot_id": { "$ref": "common.schema.json#/$defs/SnapshotId" },
+        "target_snapshot_id": { "$ref": "common.schema.json#/$defs/SnapshotId" },
+        "sections": {
+          "type": "array",
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["version", "bundles", "loader_rows", "presets", "dependencies", "prompt"]
+          }
+        }
+      }
+    },
+    "CompareSnapshotsResponse": {
+      "allOf": [
+        { "$ref": "response-envelope.schema.json#/$defs/ResponseEnvelopeBase" },
+        {
+          "properties": { "tool": { "const": "compare_snapshots" } },
+          "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+          "then": { "properties": { "data": { "$ref": "snapshot-diff.schema.json#/$defs/SnapshotDiff" } } }
+        }
+      ]
+    }
+  }
+}

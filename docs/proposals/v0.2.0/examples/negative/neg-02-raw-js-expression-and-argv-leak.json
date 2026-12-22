@@ -1,0 +1,10 @@
+{
+  "pid": 12345,
+  "process_name": "node",
+  "service_unit": "fictional-dsh-web",
+  "uptime_seconds": 600,
+  "rss_mb": 128.0,
+  "identity_confidence": "launchd_label_verified",
+  "command_hint": "node /opt/dsh/index.js --api-key=fictional-canary-inline-arg",
+  "argv": ["node", "!!js process.env.SECRET"]
+}

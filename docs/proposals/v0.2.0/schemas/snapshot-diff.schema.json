@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lunaria-atelier.dev/dsh-inspector-mcp/v0.2.0/snapshot-diff.schema.json",
+  "title": "dsh-inspector-mcp v0.2.0 Structured Snapshot Diff Schema",
+  "description": "Metadata-only structural comparison between two valid snapshots. Explicitly forbids raw configuration value diffs, secrets, prompts, or log contents.",
+  "$ref": "#/$defs/SnapshotDiff",
+  "$defs": {
+    "SnapshotDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "base_snapshot_id",
+        "target_snapshot_id",
+        "base_collected_at",
+        "target_collected_at",
+        "identical_fingerprint",
+        "summary_counts",
+        "version_diff",
+        "bundle_diff",
+        "loader_row_diff",
+        "preset_diff",
+        "dependency_diff",
+        "prompt_diff"
+      ],
+      "properties": {
+        "base_snapshot_id": { "$ref": "common.schema.json#/$defs/SnapshotId" },
+        "target_snapshot_id": { "$ref": "common.schema.json#/$defs/SnapshotId" },
+        "base_collected_at": { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
+        "target_collected_at": { "$ref": "common.schema.json#/$defs/UtcTimestamp" },
+        "identical_fingerprint": { "type": "boolean" },
+        "summary_counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bundles_changed",
+            "packages_changed",
+            "loader_rows_changed",
+            "presets_changed",
+            "dependencies_changed",
+            "prompt_entries_changed",
+            "newly_incompatible_packages"
+          ],
+          "properties": {
+            "bundles_changed": { "type": "integer", "minimum": 0 },
+            "packages_changed": { "type": "integer", "minimum": 0 },
+            "loader_rows_changed": { "type": "integer", "minimum": 0 },
+            "presets_changed": { "type": "integer", "minimum": 0 },
+            "dependencies_changed": { "type": "integer", "minimum": 0 },
+            "prompt_entries_changed": { "type": "integer", "minimum": 0 },
+            "newly_incompatible_packages": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "version_diff": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dsh_version_from", "dsh_version_to", "dsh_version_changed", "newly_incompatible", "resolved_incompatible"],
+          "properties": {
+            "dsh_version_from": {
+              "oneOf": [{ "$ref": "common.schema.json#/$defs/SemVerString" }, { "type": "null" }]
+            },
+            "dsh_version_to": {
+              "oneOf": [{ "$ref": "common.schema.json#/$defs/SemVerString" }, { "type": "null" }]
+            },
+            "dsh_version_changed": { "type": "boolean" },
+            "newly_incompatible": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["package_name", "engines_dsh"],
+                "properties": {
+                  "package_name": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+                  "engines_dsh": {
+                    "oneOf": [{ "$ref": "common.schema.json#/$defs/SemVerRange" }, { "type": "null" }]
+                  }
+                }
+              }
+            },
+            "resolved_incompatible": {
+              "type": "array",
+              "maxItems": 64,
+              "items": { "$ref": "common.schema.json#/$defs/NpmPackageName" }
+            }
+          }
+        },
+        "bundle_diff": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["added", "removed", "reordered", "origin_or_version_changed"],
+          "properties": {
+            "added": { "type": "array", "maxItems": 128, "items": { "$ref": "common.schema.json#/$defs/NpmPackageName" } },
+            "removed": { "type": "array", "maxItems": 128, "items": { "$ref": "common.schema.json#/$defs/NpmPackageName" } },
+            "reordered": {
+              "type": "array",
+              "maxItems": 128,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["bundle_name", "order_from", "order_to"],
+                "properties": {
+                  "bundle_name": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+                  "order_from": { "type": "integer", "minimum": 0 },
+                  "order_to": { "type": "integer", "minimum": 0 }
+                }
+              }
+            },
+            "origin_or_version_changed": {
+              "type": "array",
+              "maxItems": 128,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["bundle_name", "origin_from", "origin_to", "version_from", "version_to"],
+                "properties": {
+                  "bundle_name": { "$ref": "common.schema.json#/$defs/NpmPackageName" },
+                  "origin_from": { "type": "string", "enum": ["shipped", "profile_installed", "local_linked", "missing"] },
+                  "origin_to": { "type": "string", "enum": ["shipped", "profile_installed", "local_linked", "missing"] },
+                  "version_from": { "oneOf": [{ "$ref": "common.schema.json#/$defs/SemVerString" }, { "type": "null" }] },
+                  "version_to": { "oneOf": [{ "$ref": "common.schema.json#/$defs/SemVerString" }, { "type": "null" }] }
+                }
+              }
+            }
+          }
+        },
+        "loader_row_diff": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["added", "removed", "state_changed", "override_changed"],
+          "properties": {
+            "added": { "type": "array", "maxItems": 256, "items": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" } },
+            "removed": { "type": "array", "maxItems": 256, "items": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" } },
+            "state_changed": {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["canonical_row_path", "enabled_from", "enabled_to"],
+                "properties": {
+                  "canonical_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+                  "enabled_from": { "type": "string", "enum": ["true", "false", "conditional_js", "unknown"] },
+                  "enabled_to": { "type": "string", "enum": ["true", "false", "conditional_js", "unknown"] }
+                }
+              }
+            },
+            "override_changed": {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["canonical_row_path", "winning_layer_from", "winning_layer_to", "changed_allowlisted_keys"],
+                "properties": {
+                  "canonical_row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+                  "winning_layer_from": { "type": ["string", "null"], "maxLength": 128 },
+                  "winning_layer_to": { "type": ["string", "null"], "maxLength": 128 },
+                  "changed_allowlisted_keys": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "description": "Metadata key names only; raw config values are never emitted in diff.",
+                    "items": { "$ref": "common.schema.json#/$defs/SafeConfigKey" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "preset_diff": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["added", "removed", "policy_changed"],
+          "properties": {
+            "added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/PresetId" } },
+            "removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/PresetId" } },
+            "policy_changed": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "preset_id",
+                  "mounted_tools_added",
+                  "mounted_tools_removed",
+                  "denied_global_tools_added",
+                  "denied_global_tools_removed",
+                  "shadowed_tools_changed",
+                  "scoped_plugins_added",
+                  "scoped_plugins_removed"
+                ],
+                "properties": {
+                  "preset_id": { "$ref": "common.schema.json#/$defs/PresetId" },
+                  "mounted_tools_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" } },
+                  "mounted_tools_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" } },
+                  "denied_global_tools_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/ToolPatternIdentifier" } },
+                  "denied_global_tools_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/ToolPatternIdentifier" } },
+                  "shadowed_tools_changed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
+                  "scoped_plugins_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" } },
+                  "scoped_plugins_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" } }
+                }
+              }
+            }
+          }
+        },
+        "dependency_diff": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cordis_services_added", "cordis_services_removed", "npm_edges_added_count", "npm_edges_removed_count"],
+          "properties": {
+            "cordis_services_added": {
+              "type": "array",
+              "maxItems": 128,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["row_path", "service_name", "plane", "direction"],
+                "properties": {
+                  "row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+                  "service_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                  "plane": { "type": "string", "enum": ["host", "client"] },
+                  "direction": { "type": "string", "enum": ["inject_required", "inject_optional", "provides", "isolates"] }
+                }
+              }
+            },
+            "cordis_services_removed": {
+              "type": "array",
+              "maxItems": 128,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["row_path", "service_name", "plane", "direction"],
+                "properties": {
+                  "row_path": { "$ref": "common.schema.json#/$defs/CanonicalRowPath" },
+                  "service_name": { "$ref": "common.schema.json#/$defs/SafeIdentifier" },
+                  "plane": { "type": "string", "enum": ["host", "client"] },
+                  "direction": { "type": "string", "enum": ["inject_required", "inject_optional", "provides", "isolates"] }
+                }
+              }
+            },
+            "npm_edges_added_count": { "type": "integer", "minimum": 0 },
+            "npm_edges_removed_count": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "prompt_diff": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sections_added",
+            "sections_removed",
+            "contexts_added",
+            "contexts_removed",
+            "scope_strips_or_shadows_changed"
+          ],
+          "properties": {
+            "sections_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
+            "sections_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
+            "contexts_added": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
+            "contexts_removed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } },
+            "scope_strips_or_shadows_changed": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/SafeIdentifier" } }
+          }
+        }
+      }
+    }
+  }
+}
