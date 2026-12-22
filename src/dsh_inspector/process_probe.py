@@ -6,6 +6,7 @@ import os
 import platform
 import re
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -59,32 +60,49 @@ def _parse_etime_seconds(raw_etime: str) -> int | None:
     return days * 86400 + hours * 3600 + minutes * 60 + seconds
 
 
+def _is_ascii_digits(raw: str) -> bool:
+    return bool(raw) and raw.isascii() and raw.isdigit()
+
+
+def _is_reserved_pid(pid: int, proc_name: str, eff_platform: str) -> bool:
+    if pid <= 1:
+        return True
+    if eff_platform == "win32":
+        if pid in (0, 4):
+            return True
+        if proc_name.strip().lower() in {"system", "registry", "idle"}:
+            return True
+    return False
+
+
 def _parse_launchctl_pid(stdout: str) -> int | None:
     match = _LAUNCHD_PID_RE.search(stdout)
     if match:
         pid = int(match.group(1))
-        return pid if pid >= 1 else None
+        return pid if pid > 1 else None
     for line in stdout.splitlines():
         parts = line.strip().split("\t")
-        if len(parts) >= 2 and parts[0].isdigit():
+        if len(parts) >= 2 and _is_ascii_digits(parts[0]):
             pid = int(parts[0])
-            return pid if pid >= 1 else None
+            return pid if pid > 1 else None
     return None
 
 
-def _parse_systemd_show(stdout: str) -> int | None:
+def _parse_systemd_show(stdout: str) -> tuple[bool, int | None]:
     props: dict[str, str] = {}
     for line in stdout.splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
             props[k.strip()] = v.strip()
+    if "SubState" not in props:
+        return False, None
     if props.get("SubState") != "running":
-        return None
+        return True, None
     raw_pid = props.get("MainPID", "")
-    if raw_pid.isdigit():
+    if _is_ascii_digits(raw_pid):
         pid = int(raw_pid)
-        return pid if pid >= 1 else None
-    return None
+        return True, (pid if pid > 1 else None)
+    return True, None
 
 
 def _query_posix_pid_stats(
@@ -106,7 +124,7 @@ def _query_posix_pid_stats(
     comm_raw = " ".join(parts[:-2])
     proc_name = _sanitize_process_name(comm_raw)
     uptime = _parse_etime_seconds(etime_raw)
-    rss_mb = round(int(rss_raw) / 1024.0, 2) if rss_raw.isdigit() else None
+    rss_mb = round(int(rss_raw) / 1024.0, 2) if _is_ascii_digits(rss_raw) else None
     return proc_name, uptime, rss_mb
 
 
@@ -245,19 +263,22 @@ def probe_trusted_processes(
         confidence: Literal["launchd_label_verified", "systemd_unit_verified"] | None = None
 
         if target.manager == "launchd" and (eff_platform == "darwin" or has_injected_runner):
-            any_checkable_source = True
             rc, out = runner(["launchctl", "list", target.unit_or_label])
+            if rc in (0, 113):
+                any_checkable_source = True
             if rc == 0:
                 pid = _parse_launchctl_pid(out)
                 confidence = "launchd_label_verified"
         elif target.manager == "systemd" and (eff_platform == "linux" or has_injected_runner):
-            any_checkable_source = True
             rc, out = runner(
-                ["systemctl", "show", "--property=MainPID,SubState", target.unit_or_label]
+                ["systemctl", "show", "--property=LoadState,SubState,MainPID", target.unit_or_label]
             )
             if rc == 0:
-                pid = _parse_systemd_show(out)
-                confidence = "systemd_unit_verified"
+                has_substate, parsed_pid = _parse_systemd_show(out)
+                if has_substate:
+                    any_checkable_source = True
+                    pid = parsed_pid
+                    confidence = "systemd_unit_verified"
         else:
             continue
 
@@ -267,6 +288,8 @@ def probe_trusted_processes(
         if stats is None:
             continue
         proc_name, uptime_s, rss_mb = stats
+        if _is_reserved_pid(pid, proc_name, eff_platform):
+            continue
         items.append(
             ProcessRecord(
                 pid=pid,
@@ -306,11 +329,17 @@ def probe_trusted_processes(
                         raw = reader.read_text(pid_path, base=base).strip()
                     except (SecurityViolationError, OSError, ValueError):
                         continue
-                    if not raw.isdigit():
+                    if not _is_ascii_digits(raw):
                         continue
                     pid = int(raw)
-                    if pid < 1 or pid in seen_pids:
+                    if pid <= 1 or pid in seen_pids:
                         continue
+
+                    pid_file_age_seconds: float | None = None
+                    try:
+                        pid_file_age_seconds = max(0.0, time.time() - os.lstat(pid_path).st_mtime)
+                    except OSError:
+                        pid_file_age_seconds = None
 
                     if eff_platform in ("darwin", "linux") or has_injected_runner:
                         stats = _query_posix_pid_stats(pid, runner)
@@ -322,6 +351,14 @@ def probe_trusted_processes(
                     if stats is None:
                         continue
                     proc_name, uptime_s, rss_mb = stats
+                    if _is_reserved_pid(pid, proc_name, eff_platform):
+                        continue
+                    if (
+                        uptime_s is not None
+                        and pid_file_age_seconds is not None
+                        and (uptime_s + 5.0) < pid_file_age_seconds
+                    ):
+                        continue
                     items.append(
                         ProcessRecord(
                             pid=pid,

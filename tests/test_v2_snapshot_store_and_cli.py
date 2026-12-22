@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import errno
+import getpass
 import json
 import os
 import re
@@ -202,12 +204,13 @@ def test_cli_snapshot_end_to_end_exit_codes(
     cfg_path = tmp_path / "collector.json"
     cfg_path.write_text(json.dumps(raw), encoding="utf-8")
 
-    # 1. Valid snapshot collection -> exit 0 (partial_saved due to incompatible legacy-pack).
+    # 1. Valid snapshot collection -> exit 0 (succeeded, completeness=full when no component errors).
     rc_ok = cli_main(["snapshot", "--config", str(cfg_path), "--json"])
     assert rc_ok == 0
     out_ok = json.loads(capsys.readouterr().out)
     assert out_ok["ok"] is True
-    assert out_ok["outcome"] == "partial_saved"
+    assert out_ok["outcome"] == "succeeded"
+    assert out_ok["completeness"] == "full"
     snap_id = out_ok["snapshot_id"]
     assert snap_id is not None
 
@@ -234,15 +237,106 @@ def test_cli_snapshot_end_to_end_exit_codes(
     assert str(tmp_path) not in json.dumps(out_fail)
 
 
+def test_record_failed_attempt_promotes_older_intact_snapshot(tmp_path: Path) -> None:
+    store = _make_store(tmp_path, max_snapshots=3, max_age_days=7)
+    base_dt = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+
+    s1 = _load_sample_snapshot("snap_20261222T100000Z_000000000001", "2026-12-22T10:00:00Z")
+    s2 = _load_sample_snapshot("snap_20261222T110000Z_000000000002", "2026-12-22T11:00:00Z")
+    store.persist_snapshot(s1, now=base_dt - timedelta(hours=2))
+    store.persist_snapshot(s2, now=base_dt - timedelta(hours=1))
+
+    # Corrupt latest snapshot on disk while leaving s1 intact.
+    s2_path = store.output_dir / f"{s2['header']['snapshot_id']}.json"
+    if os.name == "nt":
+        os.chmod(s2_path, stat.S_IREAD | stat.S_IWRITE)
+    s2_path.write_text("{corrupt", encoding="utf-8")
+
+    idx = store.record_failed_attempt(
+        [
+            SafeDiagnostic(
+                code="ERR_COMPONENT_COLLECTION_FAILED",
+                severity="error",
+                component="profile_composition",
+                logical_target=None,
+                summary="Refresh failed.",
+            )
+        ],
+        attempted_at=base_dt,
+    )
+    assert idx.last_attempt.outcome == "failed_kept_previous"
+    assert idx.latest_valid_snapshot_id == s1["header"]["snapshot_id"]
+    assert idx.previous_valid_snapshot_id is None
+    assert [e.snapshot_id for e in idx.history] == [s1["header"]["snapshot_id"]]
+    view = store.load_snapshot(now=base_dt)
+    assert view.snapshot.header.snapshot_id == s1["header"]["snapshot_id"]
+    assert view.meta.freshness == "stale_due_to_failed_refresh"
+
+
+def test_cli_snapshot_storage_oserror_records_failure_without_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    raw = json.loads((PROPOSAL_DIR / "examples" / "08a-valid-collector-config.json").read_text(encoding="utf-8"))
+    raw["target"]["dsh_install_path"] = str(MOCK_DSH_V2 / "checkout")
+    raw["target"]["dsh_home_path"] = str(MOCK_DSH_V2 / "dsh_home")
+    raw["target"]["profile_dir_path"] = str(MOCK_DSH_V2 / "dsh_home" / "profiles" / "web")
+    raw["target"]["workspace_paths"] = [
+        {
+            "workspace_alias": "fictional-plugins-ws",
+            "path": str(MOCK_DSH_V2 / "workspaces" / "fictional-plugins-ws"),
+        }
+    ]
+    raw["collection_policy"]["enable_process_probe"] = False
+    raw["snapshot_store"]["output_dir"] = str(tmp_path / "cli_snaps_err")
+    cfg_path = tmp_path / "collector_err.json"
+    cfg_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    # Seed a valid LKG snapshot first.
+    assert cli_main(["snapshot", "--config", str(cfg_path), "--json"]) == 0
+    first_out = json.loads(capsys.readouterr().out)
+    assert first_out["ok"] is True
+
+    # Simulate ENOSPC only when writing snapshot payload (index updates remain writable).
+    orig_write = SnapshotStore._atomic_write_bytes
+
+    def _fail_payload_write(self: SnapshotStore, target_path: Path, raw_bytes: bytes, tmp_prefix: str) -> None:
+        if target_path.name.startswith("snap_"):
+            raise OSError(errno.ENOSPC, f"no space left on {tmp_path}")
+        orig_write(self, target_path, raw_bytes, tmp_prefix)
+
+    monkeypatch.setattr(SnapshotStore, "_atomic_write_bytes", _fail_payload_write)
+    rc = cli_main(["snapshot", "--config", str(cfg_path), "--json"])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "Traceback" not in captured.err
+    assert str(tmp_path) not in captured.out
+    assert str(tmp_path) not in captured.err
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["outcome"] == "failed_kept_previous"
+    assert "ERR_COMPONENT_COLLECTION_FAILED" in payload["error_codes"]
+
+
 def test_no_workstation_path_or_username_leakage_in_phase2_files() -> None:
-    forbidden = (
+    patterns: list[tuple[str, re.Pattern[str]]] = [
         ("win_drive_z", re.compile(r"(?i)" + "z:" + r"\\")),
         ("win_users", re.compile(r"(?i)" + "c:\\\\" + "us" + "ers" + r"\\")),
         ("mac_users", re.compile("/" + "Us" + "ers/")),
         ("linux_home", re.compile("/" + "ho" + "me/")),
-        ("user_marker", re.compile(r"(?i)\b" + "ru" + "na\b")),
-        ("host_marker", re.compile(r"(?i)\b" + "or" + "ca\b")),
-    )
+    ]
+    current_user = getpass.getuser().strip()
+    if len(current_user) >= 4 and current_user.lower() not in {"user", "root", "test", "admin", "runner"}:
+        patterns.append(("current_user", re.compile(r"(?i)\b" + re.escape(current_user) + r"\b")))
+    home_leaf = Path.home().name.strip()
+    if (
+        len(home_leaf) >= 4
+        and home_leaf.lower() != current_user.lower()
+        and home_leaf.lower() not in {"user", "root", "home", "runner"}
+    ):
+        patterns.append(("home_dir_leaf", re.compile(r"(?i)\b" + re.escape(home_leaf) + r"\b")))
+    forbidden = tuple(patterns)
     targets = [
         REPO_ROOT / "src" / "dsh_inspector" / "safe_reader.py",
         REPO_ROOT / "src" / "dsh_inspector" / "cordis_yaml.py",

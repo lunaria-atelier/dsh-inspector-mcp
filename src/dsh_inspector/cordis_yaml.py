@@ -137,6 +137,24 @@ def _construct_cordis_js_multi(
 class CordisSafeYamlLoader(yaml.SafeLoader):
     """SafeLoader subclass accepting !!js / !js tags as non-executing placeholders only."""
 
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        if not isinstance(node, yaml.MappingNode):
+            raise CordisYamlError("Expected YAML mapping node.")
+        explicit_keys: set[Any] = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                key: Any = "<<"
+            else:
+                key = self.construct_object(key_node, deep=deep)
+            try:
+                hash(key)
+            except TypeError:
+                raise CordisYamlError("Unhashable YAML mapping key is not permitted.") from None
+            if key in explicit_keys:
+                raise CordisYamlError("Duplicate YAML mapping key is not permitted.")
+            explicit_keys.add(key)
+        return super().construct_mapping(node, deep=deep)
+
 
 CordisSafeYamlLoader.add_constructor("!js", _construct_cordis_js)
 CordisSafeYamlLoader.add_constructor("tag:yaml.org,2002:js", _construct_cordis_js)

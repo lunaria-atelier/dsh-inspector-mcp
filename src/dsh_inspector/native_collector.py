@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -53,6 +54,7 @@ from dsh_inspector.contracts.common import (
     SemVerRange,
     SemVerString,
     ToolPatternIdentifier,
+    UtcTimestamp,
     WarningCode,
 )
 from dsh_inspector.contracts.config_models import CollectorProfileConfig
@@ -128,6 +130,10 @@ _CANONICAL_ROW_ADAPTER = TypeAdapter(CanonicalRowPath)
 _PRESET_ID_ADAPTER = TypeAdapter(PresetId)
 _SAFE_REL_PATH_ADAPTER = TypeAdapter(SafeRelativePosixPath)
 _SAFE_SUMMARY_ADAPTER = TypeAdapter(SafeSummaryText)
+_UTC_TS_ADAPTER = TypeAdapter(UtcTimestamp)
+
+_WITHHELD_UNSAFE_TEXT = "<withheld:unsafe_text>"
+_ABS_OR_FILE_SPEC_RE = re.compile(r"^(?:file://|/|\\\\|[A-Za-z]:[\\/])", re.IGNORECASE)
 
 _VALID_PLATFORMS = frozenset({"darwin", "linux", "win32", "freebsd", "openbsd"})
 _VALID_SUPPLIED_FIELDS = frozenset(
@@ -337,9 +343,46 @@ def _is_valid_preset_id(val: Any) -> str | None:
         return None
 
 
+def _finite_number(val: Any) -> int | float | None:
+    if isinstance(val, int | float) and not isinstance(val, bool) and math.isfinite(val):
+        return val
+    return None
+
+
+def _sanitize_free_string(
+    raw: str,
+    *,
+    max_len: int,
+    component: ComponentId,
+    field_label: str,
+    logical_target: str | None = None,
+    diag_sink: list[SafeDiagnostic] | None = None,
+) -> str:
+    cleaned = raw.strip()[:max_len]
+    if cleaned and (_ABS_OR_FILE_SPEC_RE.match(cleaned) or audit_payload_safety({"v": cleaned})):
+        if diag_sink is not None:
+            diag_sink.append(
+                _make_diag(
+                    "WARN_UNKNOWN_PLUGIN_DEFAULT_DENY",
+                    "warning",
+                    component,
+                    f"Withheld unsafe text or host path in {field_label}.",
+                    logical_target=logical_target,
+                )
+            )
+        return _WITHHELD_UNSAFE_TEXT
+    return cleaned
+
+
 def _split_module_specifier(spec: str) -> tuple[str | None, str | None]:
     """Split an ESM module specifier into (npm_package_name, subpath_export)."""
-    if not spec or spec == "cordis:group" or spec.startswith("cordis:"):
+    if (
+        not spec
+        or spec == _WITHHELD_UNSAFE_TEXT
+        or spec == "cordis:group"
+        or spec.startswith("cordis:")
+        or _ABS_OR_FILE_SPEC_RE.match(spec)
+    ):
         return None, None
     parts = spec.split("/")
     if spec.startswith("@"):
@@ -350,7 +393,15 @@ def _split_module_specifier(spec: str) -> tuple[str | None, str | None]:
     else:
         pkg_name = parts[0]
         sub = f"./{'/'.join(parts[1:])}" if len(parts) > 1 else None
-    return _is_valid_npm_name(pkg_name), (sub[:128] if sub else None)
+    safe_sub: str | None = None
+    if sub:
+        safe_sub = _sanitize_free_string(
+            sub,
+            max_len=128,
+            component="loader_tree_and_presets",
+            field_label="subpath_export",
+        )
+    return _is_valid_npm_name(pkg_name), safe_sub
 
 
 def _read_json_safe(
@@ -375,7 +426,19 @@ def _probe_git_metadata_safe(install_dir: Path) -> GitMetadataInfo | None:
     def _run(args: list[str]) -> str | None:
         try:
             res = subprocess.run(
-                ["git", "--no-optional-locks", "-C", str(install_dir), *args],
+                [
+                    "git",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "protocol.allow=never",
+                    "--no-optional-locks",
+                    "-C",
+                    str(install_dir),
+                    *args,
+                ],
                 capture_output=True,
                 text=True,
                 stdin=subprocess.DEVNULL,
@@ -471,7 +534,12 @@ def _extract_exports_map(raw_pkg: Mapping[str, Any]) -> list[ExportMapEntry]:
         for key in list(exports_raw.keys())[:64]:
             if not isinstance(key, str) or not key.strip() or len(key) > 128:
                 continue
-            sub = key.strip()
+            sub = _sanitize_free_string(
+                key,
+                max_len=128,
+                component="bundles_and_packages",
+                field_label="exports_map.subpath",
+            )
             if sub == ".":
                 kind = "entry"
             elif sub == "./package.json":
@@ -624,33 +692,18 @@ def _extract_static_js_exports(
 def _discover_node_modules_packages(
     reader: SafeReader,
     base_dir: Path,
-) -> list[tuple[str, Path]]:
-    """List non-symlink package directories under base_dir/node_modules (depth <= 2)."""
-    nm_dir = base_dir / "node_modules"
+) -> tuple[list[tuple[str, Path]], list[str]]:
+    """List safe package dirs (including confined pnpm links) under base_dir/node_modules."""
     try:
-        children = reader.list_dir_safe(nm_dir, base=base_dir)
+        discovered, rejected = reader.discover_node_modules_packages(base_dir)
     except (SecurityViolationError, FileNotFoundError, OSError):
-        return []
+        return [], []
     found: list[tuple[str, Path]] = []
-    for child in children:
-        if not child.is_dir() or child.name.startswith("."):
-            continue
-        if child.name.startswith("@"):
-            try:
-                scoped_children = reader.list_dir_safe(child, base=base_dir)
-            except (SecurityViolationError, FileNotFoundError, OSError):
-                continue
-            for sub in scoped_children:
-                if not sub.is_dir():
-                    continue
-                pkg_name = _is_valid_npm_name(f"{child.name}/{sub.name}")
-                if pkg_name:
-                    found.append((pkg_name, sub))
-        else:
-            pkg_name = _is_valid_npm_name(child.name)
-            if pkg_name:
-                found.append((pkg_name, child))
-    return found
+    for raw_name, pkg_dir, _ in discovered:
+        pkg_name = _is_valid_npm_name(raw_name)
+        if pkg_name:
+            found.append((pkg_name, pkg_dir))
+    return found, rejected
 
 
 def _build_package_meta(
@@ -698,6 +751,21 @@ def _build_package_meta(
     engines_dsh = _is_valid_semver_range(engines.get("dsh"))
     engines_node = _is_valid_semver_range(engines.get("node"))
     compat = evaluate_version_compatibility(engines_dsh, dsh_version)
+    if compat.unmet_requirements:
+        compat = compat.model_copy(
+            update={
+                "unmet_requirements": [
+                    _sanitize_free_string(
+                        item,
+                        max_len=160,
+                        component="bundles_and_packages",
+                        field_label="unmet_requirements",
+                        logical_target=resolved_name,
+                    )
+                    for item in compat.unmet_requirements
+                ]
+            }
+        )
 
     adapter_entry, adapter_mismatch = _match_adapter_entry(
         resolved_name,
@@ -808,6 +876,8 @@ def _extract_cordis_wiring(entry: Mapping[str, Any]) -> CordisWiringInfo:
     isolate_map: dict[str, bool | str] = {}
     if isinstance(isolate_raw, Mapping):
         for k, v in isolate_raw.items():
+            if len(isolate_map) >= 32:
+                break
             sid = _is_valid_safe_id(k)
             if not sid:
                 continue
@@ -904,7 +974,12 @@ def _collect_log_digest_if_enabled(
             if lvl not in _LOG_LEVEL_RANK:
                 continue
             tm = _LOG_TS_RE.search(line)
-            ts = tm.group(1) if tm else None
+            ts: str | None = None
+            if tm:
+                try:
+                    ts = _UTC_TS_ADAPTER.validate_python(tm.group(1))
+                except ValidationError:
+                    ts = None
             key = (f"LOG_{lvl}", lvl, "profile")
             if key not in counts:
                 counts[key] = [0, ts]
@@ -998,13 +1073,24 @@ def collect_architecture_snapshot(
         return SnapshotCollectionResult(snapshot=None, errors=[err], warnings=[])
 
     install_available = install_path is not None and install_path.is_dir()
-    available_ws_entries = [
-        ws for ws in (config.target.workspace_paths or []) if Path(ws.path).is_dir()
-    ]
+    available_ws_entries = []
+    missing_ws_aliases: list[str] = []
+    for ws in (config.target.workspace_paths or []):
+        if Path(ws.path).is_dir():
+            available_ws_entries.append(ws)
+        else:
+            missing_ws_aliases.append(ws.workspace_alias)
 
+    reader_config = config.model_copy(
+        update={
+            "target": config.target.model_copy(
+                update={"workspace_paths": available_ws_entries or None}
+            )
+        }
+    )
     try:
         reader = SafeReader.from_collector_config(
-            config,
+            reader_config,
             include_install=install_available,
             include_workspaces=bool(available_ws_entries),
         )
@@ -1146,7 +1232,19 @@ def collect_architecture_snapshot(
             if config.collection_policy.enable_git_probe and distribution_form == "source_checkout":
                 git_meta = _probe_git_metadata_safe(install_path)
 
-            for pkg_name, pkg_dir in _discover_node_modules_packages(reader, install_path):
+            inst_pkgs, inst_rejected = _discover_node_modules_packages(reader, install_path)
+            for rej_name in inst_rejected:
+                w = _make_diag(
+                    "WARN_BUNDLE_SKIPPED",
+                    "warning",
+                    "installation",
+                    "Skipped symlinked or blacklisted node_modules entry outside confined root.",
+                    logical_target=rej_name,
+                )
+                install_errors.append(w)
+                warnings.append(w)
+
+            for pkg_name, pkg_dir in inst_pkgs:
                 meta = _build_package_meta(
                     reader,
                     pkg_name=pkg_name,
@@ -1164,7 +1262,8 @@ def collect_architecture_snapshot(
                     shipped_bundles.append(meta.record.package_name)
             shipped_bundles.sort()
 
-            if install_errors and dsh_version is None:
+            inst_has_err = any(d.severity == "error" for d in install_errors)
+            if inst_has_err and dsh_version is None:
                 comp_status["installation"] = _make_component_status(
                     "installation",
                     "failed",
@@ -1177,7 +1276,7 @@ def collect_architecture_snapshot(
             else:
                 comp_status["installation"] = _make_component_status(
                     "installation",
-                    "succeeded" if not install_errors else "partial",
+                    "partial" if inst_has_err else "succeeded",
                     "present" if dsh_version or shipped_bundles else "empty",
                     item_count=len(shipped_bundles) + (1 if dsh_version else 0),
                     duration_ms=int((time.monotonic() - t0) * 1000),
@@ -1207,6 +1306,16 @@ def collect_architecture_snapshot(
         t0 = time.monotonic()
         prof_evidence: list[EvidenceRef] = []
         prof_warnings: list[SafeDiagnostic] = []
+        for missing_alias in missing_ws_aliases:
+            w = _make_diag(
+                "WARN_BUNDLE_SKIPPED",
+                "warning",
+                "profile_composition",
+                "Configured workspace directory does not exist or is inaccessible.",
+                logical_target=missing_alias,
+            )
+            prof_warnings.append(w)
+            warnings.append(w)
         ref_prof = _safe_evidence("$DSH_PROFILE", "package.json", "/dsh/profile/bundles")
         if ref_prof:
             prof_evidence.append(ref_prof)
@@ -1260,6 +1369,15 @@ def collect_architecture_snapshot(
                     warnings.append(w)
             except (SecurityViolationError, CordisYamlError, OSError, ValueError):
                 root_cordis_state = "unreadable"
+                err = _make_diag(
+                    "ERR_PARSE_STRUCTURED_FILE",
+                    "error",
+                    "profile_composition",
+                    "Profile root cordis.yml exists but could not be read or parsed safely.",
+                    logical_target="$DSH_PROFILE/cordis.yml",
+                )
+                prof_warnings.append(err)
+                errors.append(err)
 
         # Check profile cordis.patch.yml
         profile_patch_path = profile_dir_path / "cordis.patch.yml"
@@ -1413,8 +1531,21 @@ def collect_architecture_snapshot(
 
         # 3. Bundles and packages resolution (priority: shipped -> local_linked -> profile_installed)
         t_bp = time.monotonic()
+        bp_diags: list[SafeDiagnostic] = []
         profile_pkg_map: dict[str, _ResolvedPkgMeta] = {}
-        for pkg_name, pkg_dir in _discover_node_modules_packages(reader, profile_dir_path):
+        prof_pkgs, prof_rejected = _discover_node_modules_packages(reader, profile_dir_path)
+        for rej_name in prof_rejected:
+            w = _make_diag(
+                "WARN_BUNDLE_SKIPPED",
+                "warning",
+                "bundles_and_packages",
+                "Skipped symlinked or blacklisted node_modules entry outside confined root.",
+                logical_target=rej_name,
+            )
+            bp_diags.append(w)
+            warnings.append(w)
+
+        for pkg_name, pkg_dir in prof_pkgs:
             if pkg_name in linked_pkg_map:
                 continue
             declarer: Literal["installation", "profile", "bundle_transitive", "unknown"] = (
@@ -1433,21 +1564,22 @@ def collect_architecture_snapshot(
             if meta is not None:
                 profile_pkg_map[meta.record.package_name] = meta
 
-        # Merge resolved map following DSH precedence.
+        # Merge resolved map following DSH precedence while retaining all distinct package_keys.
         resolved_by_name: dict[str, _ResolvedPkgMeta] = {}
+        all_pkg_records_by_key: dict[str, PackageRecord] = {}
         for source_map in (profile_pkg_map, linked_pkg_map, shipped_pkg_map):
             for pname, pmeta in source_map.items():
                 resolved_by_name[pname] = pmeta
+                all_pkg_records_by_key[pmeta.record.package_key] = pmeta.record
 
         all_packages = sorted(
-            (m.record for m in resolved_by_name.values()),
+            all_pkg_records_by_key.values(),
             key=lambda r: r.package_key,
         )[:1000]
 
         skipped_bundles: list[SkippedBundleRecord] = []
         bundles_out: list[BundleLayerRecord] = []
         loaded_bundle_metas: list[tuple[int, _ResolvedPkgMeta, list[tuple[EvidenceRef, Any]]]] = []
-        bp_diags: list[SafeDiagnostic] = []
         bp_evidence: list[EvidenceRef] = []
 
         for order_idx, bname in enumerate(selected_bundles):
@@ -1662,18 +1794,20 @@ def collect_architecture_snapshot(
                 evidence=prof_evidence[:16],
             ),
         )
+        prof_has_err = any(d.severity == "error" for d in prof_warnings)
         comp_status["profile_composition"] = _make_component_status(
             "profile_composition",
-            "succeeded",
+            "partial" if prof_has_err else "succeeded",
             "present",
             item_count=len(selected_bundles),
             duration_ms=int((time.monotonic() - t0) * 1000),
             evidence=prof_evidence,
             errors=prof_warnings,
         )
+        bp_has_err = any(d.severity == "error" for d in bp_diags)
         comp_status["bundles_and_packages"] = _make_component_status(
             "bundles_and_packages",
-            "partial" if bp_diags else "succeeded",
+            "partial" if bp_has_err else "succeeded",
             "present" if all_packages else "empty",
             item_count=len(all_packages),
             duration_ms=int((time.monotonic() - t_bp) * 1000),
@@ -1691,6 +1825,45 @@ def collect_architecture_snapshot(
         rows_state: dict[str, dict[str, Any]] = {}
         raw_id_index: dict[str, list[str]] = {}
         prompt_sections_raw: list[dict[str, Any]] = []
+        bundle_row_cap_warned: set[tuple[int, str]] = set()
+
+        def _append_bundle_row_id(bundle_idx: int | None, field_name: str, row_id: str) -> None:
+            if bundle_idx is None:
+                return
+            target_list: list[str] = getattr(bundles_out[bundle_idx], field_name)
+            if row_id in target_list:
+                return
+            if len(target_list) >= 256:
+                warn_key = (bundle_idx, field_name)
+                if warn_key not in bundle_row_cap_warned:
+                    bundle_row_cap_warned.add(warn_key)
+                    w = _make_diag(
+                        "WARN_RESPONSE_TRUNCATED",
+                        "warning",
+                        "bundles_and_packages",
+                        f"Bundle {field_name} exceeded contract limit of 256; extra entries truncated.",
+                        logical_target=bundles_out[bundle_idx].bundle_name,
+                    )
+                    lt_errors.append(w)
+                    warnings.append(w)
+                return
+            target_list.append(row_id)
+
+        def _remove_descendant_rows(parent_path: str) -> None:
+            direct_children = [
+                cp for cp, cr in list(rows_state.items()) if cr["parent_row_path"] == parent_path
+            ]
+            for old_path in direct_children:
+                _remove_descendant_rows(old_path)
+                removed = rows_state.pop(old_path, None)
+                if removed is not None:
+                    old_raw_id = removed["raw_row_id"]
+                    idx_list = raw_id_index.get(old_raw_id)
+                    if idx_list is not None:
+                        if old_path in idx_list:
+                            idx_list.remove(old_path)
+                        if not idx_list:
+                            raw_id_index.pop(old_raw_id, None)
 
         def _register_row(
             entry: Mapping[str, Any],
@@ -1701,16 +1874,23 @@ def collect_architecture_snapshot(
             parent_path: str | None,
             preset_id: str | None,
             bundle_idx: int | None,
-        ) -> None:
+        ) -> str | None:
             raw_id = _is_valid_loader_row_id(entry.get("id"))
-            mod_spec = entry.get("name")
-            if not raw_id or not isinstance(mod_spec, str) or not mod_spec.strip():
-                return
-            mod_spec = mod_spec.strip()[:256]
+            mod_spec_raw = entry.get("name")
+            if not raw_id or not isinstance(mod_spec_raw, str) or not mod_spec_raw.strip():
+                return None
             canonical = f"{parent_path}/{raw_id}" if parent_path else raw_id
             canonical = _is_valid_canonical_path(canonical)
             if not canonical:
-                return
+                return None
+            mod_spec = _sanitize_free_string(
+                mod_spec_raw,
+                max_len=256,
+                component="loader_tree_and_presets",
+                field_label="module_specifier",
+                logical_target=canonical,
+                diag_sink=warnings,
+            )
 
             raw_cfg = entry.get("config") if isinstance(entry.get("config"), Mapping) else {}
             is_group = mod_spec == "cordis:group"
@@ -1741,8 +1921,7 @@ def collect_architecture_snapshot(
             raw_id_index.setdefault(raw_id, [])
             if canonical not in raw_id_index[raw_id]:
                 raw_id_index[raw_id].append(canonical)
-            if bundle_idx is not None and raw_id not in bundles_out[bundle_idx].inserted_row_ids:
-                bundles_out[bundle_idx].inserted_row_ids.append(raw_id)
+            _append_bundle_row_id(bundle_idx, "inserted_row_ids", raw_id)
 
             # Capture static prompt section declarations if present inside patch config metadata.
             for sec_key in ("promptSections", "sections"):
@@ -1789,6 +1968,7 @@ def collect_architecture_snapshot(
                                     preset_id=preset_id,
                                     bundle_idx=bundle_idx,
                                 )
+            return mod_spec
 
         def _apply_layer(
             *,
@@ -1809,13 +1989,13 @@ def collect_architecture_snapshot(
                 group_target = ins.pop("_group_target", None)
                 parent_path = _is_valid_canonical_path(group_target) if isinstance(group_target, str) else None
                 raw_id = _is_valid_loader_row_id(ins.get("id"))
-                mod_spec = ins.get("name") if isinstance(ins.get("name"), str) else None
+                mod_spec_raw = ins.get("name") if isinstance(ins.get("name"), str) else None
                 target_path = f"{parent_path}/{raw_id}" if (parent_path and raw_id) else raw_id
-                if raw_id and mod_spec and target_path and _is_valid_canonical_path(target_path):
+                if raw_id and mod_spec_raw and target_path and _is_valid_canonical_path(target_path):
                     preset_id_ctx = None
                     if parent_path and parent_path in rows_state:
                         preset_id_ctx = rows_state[parent_path]["preset_id"]
-                    _register_row(
+                    safe_mod_spec = _register_row(
                         ins,
                         layer_id=layer_id,
                         ev=source_ref,
@@ -1824,18 +2004,19 @@ def collect_architecture_snapshot(
                         preset_id=preset_id_ctx,
                         bundle_idx=bundle_idx,
                     )
-                    patch_ops.append(
-                        PatchOperationRecord(
-                            op_index=op_idx,
-                            op_kind="insert_into_group" if parent_path else "insert",
-                            target_row_path=target_path,
-                            asserted_module=mod_spec[:256],
-                            replaces_whole_config=False,
-                            supplied_fields=_normalize_supplied_fields(ins),  # type: ignore[arg-type]
-                            unmatched_target=False,
+                    if safe_mod_spec is not None:
+                        patch_ops.append(
+                            PatchOperationRecord(
+                                op_index=op_idx,
+                                op_kind="insert_into_group" if parent_path else "insert",
+                                target_row_path=target_path,
+                                asserted_module=safe_mod_spec,
+                                replaces_whole_config=False,
+                                supplied_fields=_normalize_supplied_fields(ins),  # type: ignore[arg-type]
+                                unmatched_target=False,
+                            )
                         )
-                    )
-                    op_idx += 1
+                        op_idx += 1
 
             for op_entry in ops:
                 raw_target = op_entry.get("id")
@@ -1846,7 +2027,9 @@ def collect_architecture_snapshot(
                 if target_str in rows_state:
                     resolved_target = target_str
                 elif target_str in raw_id_index and len(raw_id_index[target_str]) == 1:
-                    resolved_target = raw_id_index[target_str][0]
+                    cand_target = raw_id_index[target_str][0]
+                    if cand_target in rows_state:
+                        resolved_target = cand_target
 
                 supplied = _normalize_supplied_fields(op_entry)
                 has_cfg = "config" in op_entry and isinstance(op_entry.get("config"), Mapping)
@@ -1854,7 +2037,16 @@ def collect_architecture_snapshot(
                 op_kind: Literal["insert", "insert_into_group", "override", "disable_toggle"] = (
                     "disable_toggle" if (has_disabled and not has_cfg and "name" not in op_entry) else "override"
                 )
-                asserted_mod = op_entry.get("name")[:256] if isinstance(op_entry.get("name"), str) else None
+                asserted_mod: str | None = None
+                if isinstance(op_entry.get("name"), str):
+                    asserted_mod = _sanitize_free_string(
+                        op_entry["name"],
+                        max_len=256,
+                        component="loader_tree_and_presets",
+                        field_label="asserted_module",
+                        logical_target=resolved_target or _is_valid_canonical_path(target_str),
+                        diag_sink=warnings,
+                    )
 
                 if resolved_target is None:
                     safe_target_path = _is_valid_canonical_path(target_str) or "unmatched-target"
@@ -1884,8 +2076,7 @@ def collect_architecture_snapshot(
                 row = rows_state[resolved_target]
                 if layer_id not in row["overridden_by_layers"]:
                     row["overridden_by_layers"].append(layer_id)
-                if bundle_idx is not None and row["raw_row_id"] not in bundles_out[bundle_idx].overridden_row_ids:
-                    bundles_out[bundle_idx].overridden_row_ids.append(row["raw_row_id"])
+                _append_bundle_row_id(bundle_idx, "overridden_row_ids", row["raw_row_id"])
                 if source_ref and source_ref not in row["evidence"] and len(row["evidence"]) < 16:
                     row["evidence"].append(source_ref)
 
@@ -1933,10 +2124,7 @@ def collect_architecture_snapshot(
                             preset_id_ctx = _is_valid_preset_id(row["raw_row_id"][len("preset-") :])
                         new_children = new_cfg.get("plugins")
                         if isinstance(new_children, list):
-                            for old_path in [
-                                cp for cp, cr in list(rows_state.items()) if cr["parent_row_path"] == resolved_target
-                            ]:
-                                rows_state.pop(old_path, None)
+                            _remove_descendant_rows(resolved_target)
                             for child in new_children:
                                 if isinstance(child, Mapping):
                                     _register_row(
@@ -1981,30 +2169,54 @@ def collect_architecture_snapshot(
 
         layer_order = 0
         if root_cordis_state == "non_empty_writeback" and root_cordis_parsed is not None:
-            _apply_layer(
-                layer_id=f"profile:{config.target.profile_name}:cordis.yml",
-                layer_order=layer_order,
-                layer_kind="root_cordis_yml",
-                source_ref=_safe_evidence("$DSH_PROFILE", "cordis.yml"),
-                parsed_doc=root_cordis_parsed,
-                bundle_idx=None,
-            )
-            layer_order += 1
+            try:
+                _apply_layer(
+                    layer_id=f"profile:{config.target.profile_name}:cordis.yml",
+                    layer_order=layer_order,
+                    layer_kind="root_cordis_yml",
+                    source_ref=_safe_evidence("$DSH_PROFILE", "cordis.yml"),
+                    parsed_doc=root_cordis_parsed,
+                    bundle_idx=None,
+                )
+                layer_order += 1
+            except (ValidationError, KeyError, TypeError, ValueError):
+                err = _make_diag(
+                    "ERR_COMPONENT_COLLECTION_FAILED",
+                    "error",
+                    "loader_tree_and_presets",
+                    "Failed to compose root cordis.yml layer.",
+                    logical_target="$DSH_PROFILE/cordis.yml",
+                )
+                lt_errors.append(err)
+                errors.append(err)
 
         for bundle_idx, meta, parsed_patches in loaded_bundle_metas:
             for pref, pyaml in parsed_patches:
                 lid = _is_valid_safe_id(f"bundle:{meta.record.package_name}") or f"bundle:{bundle_idx}"
-                _apply_layer(
-                    layer_id=lid,
-                    layer_order=layer_order,
-                    layer_kind="bundle_patch",
-                    source_ref=pref,
-                    parsed_doc=pyaml,
-                    bundle_idx=bundle_idx,
-                )
-                layer_order += 1
+                try:
+                    _apply_layer(
+                        layer_id=lid,
+                        layer_order=layer_order,
+                        layer_kind="bundle_patch",
+                        source_ref=pref,
+                        parsed_doc=pyaml,
+                        bundle_idx=bundle_idx,
+                    )
+                    layer_order += 1
+                except (ValidationError, KeyError, TypeError, ValueError):
+                    err = _make_diag(
+                        "ERR_COMPONENT_COLLECTION_FAILED",
+                        "error",
+                        "loader_tree_and_presets",
+                        "Failed to compose bundle patch layer.",
+                        logical_target=meta.record.package_name,
+                    )
+                    lt_errors.append(err)
+                    errors.append(err)
 
         if has_profile_patch:
+            pp_parsed: Any = None
+            pp_read_ok = False
             try:
                 pp_text = reader.read_text(
                     profile_patch_path,
@@ -2012,15 +2224,7 @@ def collect_architecture_snapshot(
                     root_alias="$DSH_PROFILE",
                 )
                 pp_parsed = parse_cordis_yaml(pp_text)
-                lid = _is_valid_safe_id(f"profile:{config.target.profile_name}:cordis.patch.yml") or "profile:cordis.patch.yml"
-                _apply_layer(
-                    layer_id=lid,
-                    layer_order=layer_order,
-                    layer_kind="profile_patch",
-                    source_ref=_safe_evidence("$DSH_PROFILE", "cordis.patch.yml"),
-                    parsed_doc=pp_parsed,
-                    bundle_idx=None,
-                )
+                pp_read_ok = True
             except (SecurityViolationError, CordisYamlError, OSError, ValueError):
                 err = _make_diag(
                     "ERR_PARSE_STRUCTURED_FILE",
@@ -2031,6 +2235,28 @@ def collect_architecture_snapshot(
                 )
                 lt_errors.append(err)
                 errors.append(err)
+
+            if pp_read_ok:
+                lid = _is_valid_safe_id(f"profile:{config.target.profile_name}:cordis.patch.yml") or "profile:cordis.patch.yml"
+                try:
+                    _apply_layer(
+                        layer_id=lid,
+                        layer_order=layer_order,
+                        layer_kind="profile_patch",
+                        source_ref=_safe_evidence("$DSH_PROFILE", "cordis.patch.yml"),
+                        parsed_doc=pp_parsed,
+                        bundle_idx=None,
+                    )
+                except (ValidationError, KeyError, TypeError, ValueError):
+                    err = _make_diag(
+                        "ERR_COMPONENT_COLLECTION_FAILED",
+                        "error",
+                        "loader_tree_and_presets",
+                        "Failed to compose profile cordis.patch.yml layer.",
+                        logical_target="$DSH_PROFILE/cordis.patch.yml",
+                    )
+                    lt_errors.append(err)
+                    errors.append(err)
 
         # Build LoaderRowRecord, PluginInstanceStateRecord, PresetRecord, and CordisServiceEdge.
         loader_rows_out: list[LoaderRowRecord] = []
@@ -2150,10 +2376,8 @@ def collect_architecture_snapshot(
                 )
                 if enabled_state == "false":
                     eff_stage: EffectiveStage = "disabled"
-                elif enabled_state == "true":
+                elif enabled_state == "true" and installed_state == "true":
                     eff_stage = "enabled"
-                elif enabled_state == "conditional_js":
-                    eff_stage = "configured"
                 else:
                     eff_stage = "configured"
                 plugin_instances_out.append(
@@ -2202,7 +2426,19 @@ def collect_architecture_snapshot(
                                 enabled_state=en,
                             )
                         )
-                        if "tool" in cr["module_specifier"].lower() or "tool" in cr["raw_row_id"].lower():
+                        inject_decl = cr["cordis_wiring"].inject_declared
+                        mod_low = cr["module_specifier"].lower()
+                        id_low = cr["raw_row_id"].lower()
+                        is_tool_row = (
+                            "tools" in inject_decl
+                            or "dsh-tool-" in mod_low
+                            or mod_low.endswith("/tools")
+                            or "-tools" in mod_low
+                            or mod_low.endswith("-tool")
+                            or id_low.startswith("tool-")
+                            or id_low.endswith("-tools")
+                        )
+                        if is_tool_row:
                             mounted_tools.append(
                                 MountedToolRow(
                                     canonical_row_path=cp,
@@ -2222,7 +2458,14 @@ def collect_architecture_snapshot(
                         if (tp := _is_valid_tool_pattern(item)) is not None
                     ][:128]
                     tool_order = [
-                        t.strip()[:128]
+                        _sanitize_free_string(
+                            t,
+                            max_len=128,
+                            component="loader_tree_and_presets",
+                            field_label="tool_order",
+                            logical_target=preset_id,
+                            diag_sink=warnings,
+                        )
                         for t in (rcfg.get("toolOrder") if isinstance(rcfg.get("toolOrder"), list) else ())
                         if isinstance(t, str) and t.strip()
                     ][:128]
@@ -2245,14 +2488,14 @@ def collect_architecture_snapshot(
                                 )
                     raw_name = rcfg.get("name")
                     raw_desc = rcfg.get("description")
-                    raw_order = rcfg.get("order")
+                    raw_order = _finite_number(rcfg.get("order"))
                     presets_out.append(
                         PresetRecord(
                             preset_id=preset_id,
                             loader_row_id=row["raw_row_id"],
                             name=raw_name.strip()[:120] if isinstance(raw_name, str) and not audit_payload_safety({"n": raw_name}) else None,
                             description=raw_desc.strip()[:240] if isinstance(raw_desc, str) and not audit_payload_safety({"d": raw_desc}) else None,
-                            order=raw_order if isinstance(raw_order, int | float) and not isinstance(raw_order, bool) else None,
+                            order=raw_order,
                             declared_by_layer=row["declared_by_layer"],
                             overridden_by_layers=row["overridden_by_layers"][:32],
                             whole_config_overridden=row["whole_config_overridden"],
@@ -2321,7 +2564,14 @@ def collect_architecture_snapshot(
             tool_order=[],
         )
         sp_ev: list[EvidenceRef] = []
-        sp_row = rows_state.get("system-prompt")
+        sp_row = next(
+            (
+                r
+                for _, r in sorted(rows_state.items())
+                if r["module_specifier"] == "@deepseek-ai/dsh-system-prompt"
+            ),
+            None,
+        ) or rows_state.get("system-prompt")
         if sp_row is not None:
             raw_sp = sp_row["raw_config"]
             sp_cfg = SystemPromptServiceConfig(
@@ -2334,7 +2584,14 @@ def collect_architecture_snapshot(
                 has_persona_prefix=("personaPrefix" in raw_sp) if isinstance(raw_sp, Mapping) else None,
                 has_persona_suffix=("personaSuffix" in raw_sp) if isinstance(raw_sp, Mapping) else None,
                 tool_order=[
-                    t.strip()[:128]
+                    _sanitize_free_string(
+                        t,
+                        max_len=128,
+                        component="prompt_pipeline",
+                        field_label="tool_order",
+                        logical_target=sp_row["canonical_row_path"],
+                        diag_sink=warnings,
+                    )
                     for t in (raw_sp.get("toolOrder") if isinstance(raw_sp.get("toolOrder"), list) else ())
                     if isinstance(t, str) and t.strip()
                 ][:128],
@@ -2374,9 +2631,7 @@ def collect_architecture_snapshot(
                     scope_level=scope_level,
                     preset_id=preset_ctx if scope_level == "preset" else None,
                     data_origin=data_origin,
-                    declared_order=sdict.get("order")
-                    if isinstance(sdict.get("order"), int | float) and not isinstance(sdict.get("order"), bool)
-                    else None,
+                    declared_order=_finite_number(sdict.get("order")),
                     is_complete_override=sdict.get("isCompleteOverride")
                     if isinstance(sdict.get("isCompleteOverride"), bool)
                     else None,
@@ -2451,6 +2706,90 @@ def collect_architecture_snapshot(
             evidence=proc_evidence,
             errors=proc_diags,
         )
+        ordered_components = [comp_status[cid] for cid in _COMPONENT_ORDER]
+        completeness: Literal["full", "partial"] = (
+            "partial"
+            if any(c.status in ("failed", "partial") for c in ordered_components)
+            else "full"
+        )
+
+        roots_configured: list[RootAlias] = []
+        if install_path is not None:
+            roots_configured.append("$DSH_INSTALL")
+        roots_configured.append("$DSH_HOME")
+        roots_configured.append("$DSH_PROFILE")
+        if available_ws_entries:
+            roots_configured.append("$DSH_WORKSPACE")
+        if config.collection_policy.enable_process_probe:
+            roots_configured.append("$OS_PROC")
+
+        environment = EnvironmentSection(
+            installation=installation_info,
+            active_profile=active_profile,
+            workspaces=workspaces_out[:16],
+        )
+        dependencies = DependenciesSection(
+            npm_package_edges=npm_edges_out,
+            cordis_service_edges=cordis_edges_out,
+            runtime_service_graph_availability="uncollected",
+        )
+
+        partial_dict = {
+            "environment": environment.model_dump(by_alias=True),
+            "packages": [p.model_dump(by_alias=True) for p in all_packages],
+            "bundles": [b.model_dump(by_alias=True) for b in bundles_out],
+            "composition_layers": [c.model_dump(by_alias=True) for c in composition_layers],
+            "loader_rows": [r.model_dump(by_alias=True) for r in loader_rows_out],
+            "plugin_instances": [i.model_dump(by_alias=True) for i in plugin_instances_out],
+            "presets": [p.model_dump(by_alias=True) for p in presets_out],
+            "dependencies": dependencies.model_dump(by_alias=True),
+        }
+        fingerprint = _compute_target_fingerprint(partial_dict)
+        total_ms = max(0, min(int((time.monotonic() - started) * 1000), 3_600_000))
+
+        header = SnapshotHeader(
+            snapshot_id=_make_snapshot_id(collected_dt),
+            parent_snapshot_id=parent_snapshot_id,
+            collected_at=_format_utc(collected_dt),
+            ttl_seconds=config.snapshot_store.ttl_seconds,
+            target_fingerprint=fingerprint,
+            producer=SnapshotProducer(
+                tool="dsh-inspector-collector",
+                collector_version=COLLECTOR_VERSION,
+                collection_mode=(
+                    "static_plus_proc"
+                    if config.collection_policy.enable_process_probe
+                    else "static_only"
+                ),
+                trigger=trigger,
+                duration_ms=total_ms,
+            ),
+            target_scope=SnapshotTargetScope(
+                profile_name=config.target.profile_name,
+                layout_kind=config.target.layout_kind,
+                platform=eff_platform,
+                roots_configured=roots_configured,
+            ),
+        )
+
+        snapshot = ArchitectureSnapshot(
+            schema_version="0.2.0",
+            snapshot_format="dsh-architecture-snapshot",
+            header=header,
+            completeness=completeness,
+            components_status=ordered_components,
+            environment=environment,
+            packages=all_packages,
+            bundles=bundles_out[:256],
+            composition_layers=composition_layers[:256],
+            loader_rows=loader_rows_out[:2000],
+            plugin_instances=plugin_instances_out[:2000],
+            presets=presets_out[:128],
+            dependencies=dependencies,
+            prompt_pipeline=prompt_pipeline,
+            runtime_health=runtime_health,
+        )
+        return SnapshotCollectionResult(snapshot=snapshot, errors=errors, warnings=warnings)
     except ScanQuotaExceededError:
         err = _make_diag(
             "ERR_COMPONENT_COLLECTION_FAILED",
@@ -2459,91 +2798,14 @@ def collect_architecture_snapshot(
             "Collection aborted because a configured SafeReader scan quota was exceeded.",
         )
         return SnapshotCollectionResult(snapshot=None, errors=[err], warnings=warnings)
-
-    ordered_components = [comp_status[cid] for cid in _COMPONENT_ORDER]
-    completeness: Literal["full", "partial"] = (
-        "partial"
-        if any(c.status in ("failed", "partial") for c in ordered_components)
-        else "full"
-    )
-
-    roots_configured: list[RootAlias] = []
-    if install_path is not None:
-        roots_configured.append("$DSH_INSTALL")
-    roots_configured.append("$DSH_HOME")
-    roots_configured.append("$DSH_PROFILE")
-    if available_ws_entries:
-        roots_configured.append("$DSH_WORKSPACE")
-    if config.collection_policy.enable_process_probe:
-        roots_configured.append("$OS_PROC")
-
-    environment = EnvironmentSection(
-        installation=installation_info,
-        active_profile=active_profile,
-        workspaces=workspaces_out[:16],
-    )
-    dependencies = DependenciesSection(
-        npm_package_edges=npm_edges_out,
-        cordis_service_edges=cordis_edges_out,
-        runtime_service_graph_availability="uncollected",
-    )
-
-    partial_dict = {
-        "environment": environment.model_dump(by_alias=True),
-        "packages": [p.model_dump(by_alias=True) for p in all_packages],
-        "bundles": [b.model_dump(by_alias=True) for b in bundles_out],
-        "composition_layers": [c.model_dump(by_alias=True) for c in composition_layers],
-        "loader_rows": [r.model_dump(by_alias=True) for r in loader_rows_out],
-        "plugin_instances": [i.model_dump(by_alias=True) for i in plugin_instances_out],
-        "presets": [p.model_dump(by_alias=True) for p in presets_out],
-        "dependencies": dependencies.model_dump(by_alias=True),
-    }
-    fingerprint = _compute_target_fingerprint(partial_dict)
-    total_ms = max(0, min(int((time.monotonic() - started) * 1000), 3_600_000))
-
-    header = SnapshotHeader(
-        snapshot_id=_make_snapshot_id(collected_dt),
-        parent_snapshot_id=parent_snapshot_id,
-        collected_at=_format_utc(collected_dt),
-        ttl_seconds=config.snapshot_store.ttl_seconds,
-        target_fingerprint=fingerprint,
-        producer=SnapshotProducer(
-            tool="dsh-inspector-collector",
-            collector_version=COLLECTOR_VERSION,
-            collection_mode=(
-                "static_plus_proc"
-                if config.collection_policy.enable_process_probe
-                else "static_only"
-            ),
-            trigger=trigger,
-            duration_ms=total_ms,
-        ),
-        target_scope=SnapshotTargetScope(
-            profile_name=config.target.profile_name,
-            layout_kind=config.target.layout_kind,
-            platform=eff_platform,
-            roots_configured=roots_configured,
-        ),
-    )
-
-    snapshot = ArchitectureSnapshot(
-        schema_version="0.2.0",
-        snapshot_format="dsh-architecture-snapshot",
-        header=header,
-        completeness=completeness,
-        components_status=ordered_components,
-        environment=environment,
-        packages=all_packages,
-        bundles=bundles_out[:256],
-        composition_layers=composition_layers[:256],
-        loader_rows=loader_rows_out[:2000],
-        plugin_instances=plugin_instances_out[:2000],
-        presets=presets_out[:128],
-        dependencies=dependencies,
-        prompt_pipeline=prompt_pipeline,
-        runtime_health=runtime_health,
-    )
-    return SnapshotCollectionResult(snapshot=snapshot, errors=errors, warnings=warnings)
+    except Exception:
+        err = _make_diag(
+            "ERR_COMPONENT_COLLECTION_FAILED",
+            "error",
+            "profile_composition",
+            "Snapshot collection failed due to an unexpected internal error.",
+        )
+        return SnapshotCollectionResult(snapshot=None, errors=[err], warnings=warnings)
 
 
 __all__ = [

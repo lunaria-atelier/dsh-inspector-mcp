@@ -211,13 +211,11 @@ def _strip_win_extended_prefix(path_str: str) -> str:
     return path_str
 
 
-def _windows_final_path_from_fd(fd: int) -> str | None:
+def _windows_final_path_from_handle(handle: int) -> str | None:
     if os.name != "nt":
         return None
     import ctypes
-    import msvcrt
 
-    handle = msvcrt.get_osfhandle(fd)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetFinalPathNameByHandleW.argtypes = [
         ctypes.c_void_p,
@@ -236,6 +234,57 @@ def _windows_final_path_from_fd(fd: int) -> str | None:
             return _strip_win_extended_prefix(buf.value)
         buf_len = rc + 16
     return None
+
+
+def _windows_final_path_from_fd(fd: int) -> str | None:
+    if os.name != "nt":
+        return None
+    import msvcrt
+
+    return _windows_final_path_from_handle(msvcrt.get_osfhandle(fd))
+
+
+def _windows_final_path_from_dir(dir_path: Path) -> str | None:
+    if os.name != "nt":
+        return None
+    import ctypes
+    import ctypes.wintypes as wt
+
+    file_read_attributes = 0x0080
+    file_share_all = 0x0001 | 0x0002 | 0x0004
+    open_existing = 3
+    file_flag_backup_semantics = 0x02000000
+    invalid_handle_value = ctypes.c_void_p(-1).value
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wt.LPCWSTR,
+        wt.DWORD,
+        wt.DWORD,
+        ctypes.c_void_p,
+        wt.DWORD,
+        wt.DWORD,
+        wt.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wt.HANDLE
+    kernel32.CloseHandle.argtypes = [wt.HANDLE]
+    kernel32.CloseHandle.restype = wt.BOOL
+
+    handle = kernel32.CreateFileW(
+        str(dir_path),
+        file_read_attributes,
+        file_share_all,
+        None,
+        open_existing,
+        file_flag_backup_semantics,
+        None,
+    )
+    if not handle or handle == invalid_handle_value:
+        return None
+    try:
+        return _windows_final_path_from_handle(handle)
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _is_within_root(path: Path, root: Path) -> bool:
@@ -345,8 +394,10 @@ class SafeReader:
         # Runtime scan counters and test hook for deterministic TOCTOU simulation.
         self.files_scanned: int = 0
         self.total_bytes_read: int = 0
-        self._started_monotonic: float = time.monotonic()
+        self._started_monotonic: float = time.perf_counter()
         self._before_open_hook: Callable[[Path], None] | None = None
+        # Approved pnpm-style symlinked package real directories -> (alias, owner_root, logical_rel).
+        self._approved_pkg_roots: dict[Path, tuple[str, Path, str]] = {}
 
     @classmethod
     def from_collector_config(
@@ -397,12 +448,12 @@ class SafeReader:
         return tuple(seen)
 
     def reset_scan_clock(self) -> None:
-        """Reset monotonic timer used for max_duration_seconds enforcement."""
-        self._started_monotonic = time.monotonic()
+        """Reset high-resolution timer used for max_duration_seconds enforcement."""
+        self._started_monotonic = time.perf_counter()
 
     def _check_duration_quota(self) -> None:
         if self.max_duration_seconds is not None:
-            elapsed = time.monotonic() - self._started_monotonic
+            elapsed = time.perf_counter() - self._started_monotonic
             if elapsed > self.max_duration_seconds:
                 raise ScanQuotaExceededError(
                     "max_duration_seconds",
@@ -536,6 +587,13 @@ class SafeReader:
             raise PathEscapeError(f"Path is outside allowed roots: {path}")
         return resolved.relative_to(pair[1]).as_posix()
 
+    def _approved_pkg_logical_rel(self, resolved: Path, *, fallback_rel: str) -> str:
+        for pkg_root, (_, _, logical_pkg_rel) in self._approved_pkg_roots.items():
+            if _is_within_root(resolved, pkg_root):
+                inner = resolved.relative_to(pkg_root).as_posix()
+                return logical_pkg_rel if inner in ("", ".") else f"{logical_pkg_rel}/{inner}"
+        return fallback_rel
+
     def resolve_logical_ref(
         self,
         path: Path,
@@ -544,12 +602,127 @@ class SafeReader:
     ) -> tuple[str, str]:
         """Return (root_alias, safe_relative_posix_path) for an allowed path."""
         resolved = path.resolve()
+        for pkg_root, (pkg_alias, _, logical_pkg_rel) in self._approved_pkg_roots.items():
+            if (preferred_alias is None or pkg_alias == preferred_alias) and _is_within_root(resolved, pkg_root):
+                inner = resolved.relative_to(pkg_root).as_posix()
+                logical = logical_pkg_rel if inner in ("", ".") else f"{logical_pkg_rel}/{inner}"
+                return pkg_alias, logical
         pair = self._matching_root_pair(resolved, preferred_alias=preferred_alias)
         if pair is None:
             raise PathEscapeError(f"Path is outside allowed roots: {path}")
         alias, root = pair
         rel = resolved.relative_to(root).as_posix()
         return alias, (rel if rel else ".")
+
+    def discover_node_modules_packages(
+        self,
+        base_dir: Path,
+    ) -> tuple[list[tuple[str, Path, str]], list[str]]:
+        """Discover package dirs under base_dir/node_modules, supporting confined pnpm links.
+
+        Allows symlinks/junctions strictly when their resolved target stays inside
+        base_dir/node_modules (e.g. .pnpm/<id>/node_modules/<pkg>) and passes blacklist
+        checks. Links pointing into $DSH_WORKSPACE are skipped silently for separate
+        workspace resolution; all other escaping/blacklisted links are reported as rejected.
+        """
+        self._check_duration_quota()
+        base_root = base_dir.resolve(strict=True)
+        base_pair = self._matching_root_pair(base_root)
+        if base_pair is None:
+            raise PathEscapeError(f"Base directory outside allowed roots: {base_root}")
+        base_alias, owning_root = base_pair
+        ws_roots = self.named_roots.get("$DSH_WORKSPACE", ())
+
+        nm_dir = base_root / "node_modules"
+        try:
+            nm_lstat = os.lstat(nm_dir)
+        except OSError:
+            return [], []
+        if _is_symlink_or_reparse(nm_lstat) or not stat.S_ISDIR(nm_lstat.st_mode):
+            return [], []
+        nm_resolved = nm_dir.resolve(strict=True)
+
+        found: list[tuple[str, Path, str]] = []
+        rejected: list[str] = []
+
+        def _visit_pkg_entry(pkg_name: str, entry: Path) -> None:
+            self._check_duration_quota()
+            if _validate_package_name_segments(pkg_name) is None:
+                return
+            logical_pkg_rel = f"node_modules/{pkg_name}"
+            if self.is_blacklisted_relpath(logical_pkg_rel)[0]:
+                rejected.append(pkg_name)
+                return
+            try:
+                lst = os.lstat(entry)
+            except OSError:
+                return
+            if not _is_symlink_or_reparse(lst):
+                if not stat.S_ISDIR(lst.st_mode):
+                    return
+                try:
+                    _, _, validated, rel_clean = self._validate_with_root(entry, base=owning_root)
+                except SecurityViolationError:
+                    rejected.append(pkg_name)
+                    return
+                if self.max_scan_depth is not None and rel_clean:
+                    if len(PurePosixPath(rel_clean).parts) > self.max_scan_depth:
+                        return
+                found.append((pkg_name, validated, logical_pkg_rel))
+                return
+
+            # Symlink / NTFS junction handling (pnpm isolated layout support).
+            resolved_target = entry.resolve(strict=False)
+            if any(_is_within_root(resolved_target, wr) for wr in ws_roots):
+                # Handled separately by resolve_workspace_package_link.
+                return
+            if not _is_within_root(resolved_target, nm_resolved) or resolved_target == nm_resolved:
+                rejected.append(pkg_name)
+                return
+            try:
+                target_lstat = os.lstat(resolved_target)
+            except OSError:
+                rejected.append(pkg_name)
+                return
+            if _is_symlink_or_reparse(target_lstat) or not stat.S_ISDIR(target_lstat.st_mode):
+                rejected.append(pkg_name)
+                return
+            target_rel = resolved_target.relative_to(owning_root).as_posix()
+            if self.is_blacklisted_relpath(target_rel)[0]:
+                rejected.append(pkg_name)
+                return
+            if self.max_scan_depth is not None:
+                if len(PurePosixPath(logical_pkg_rel).parts) > self.max_scan_depth:
+                    return
+            self._approved_pkg_roots[resolved_target] = (base_alias, owning_root, logical_pkg_rel)
+            found.append((pkg_name, resolved_target, logical_pkg_rel))
+
+        for child in sorted(nm_dir.iterdir(), key=lambda p: p.name.lower()):
+            self._check_duration_quota()
+            if child.name.startswith("."):
+                continue
+            if child.name.startswith("@"):
+                if child.name in ("@", "@.", "@.."):
+                    continue
+                try:
+                    sc_lstat = os.lstat(child)
+                except OSError:
+                    continue
+                if _is_symlink_or_reparse(sc_lstat):
+                    sc_target = child.resolve(strict=False)
+                    if not any(_is_within_root(sc_target, wr) for wr in ws_roots):
+                        rejected.append(child.name)
+                    continue
+                if not stat.S_ISDIR(sc_lstat.st_mode):
+                    continue
+                for sub in sorted(child.iterdir(), key=lambda p: p.name.lower()):
+                    if sub.name.startswith("."):
+                        continue
+                    _visit_pkg_entry(f"{child.name}/{sub.name}", sub)
+            else:
+                _visit_pkg_entry(child.name, child)
+
+        return found, rejected
 
     def resolve_workspace_package_link(self, package_name: str) -> Path | None:
         """Safely resolve a @local/* or workspace symlink in $DSH_PROFILE/node_modules.
@@ -697,7 +870,8 @@ class SafeReader:
         )
         if not rel_clean:
             raise FileNotFoundError(f"Path is a directory, not a regular file: {candidate}")
-        self._check_depth_quota(rel_clean)
+        depth_rel = self._approved_pkg_logical_rel(resolved, fallback_rel=rel_clean)
+        self._check_depth_quota(depth_rel)
 
         # Deterministic TOCTOU test hook (always None in production).
         hook = self._before_open_hook
@@ -811,20 +985,28 @@ class SafeReader:
             final_str = _windows_final_path_from_fd(fd)
             if final_str is not None:
                 final_path = Path(final_str)
-                final_pair = self._matching_root_pair(final_path, preferred_alias=owning_alias)
-                if final_pair is None:
-                    # Fallback for mapped drive letter vs UNC share representation on Windows.
-                    target_lstat = os.lstat(cur_path)
-                    if (st.st_dev, st.st_ino) != (target_lstat.st_dev, target_lstat.st_ino):
-                        raise PathEscapeError(f"Opened handle escaped owning root: {rel_clean}")
-                else:
-                    final_rel = final_path.relative_to(final_pair[1]).as_posix()
-                    if os.path.normcase(str(final_path)) != os.path.normcase(str(resolved)):
-                        raise PathEscapeError(f"Opened handle target changed (TOCTOU): {rel_clean}")
-                    blocked, reason = self.is_blacklisted_relpath(final_rel)
-                    if blocked:
-                        raise BlacklistedPathError(f"Access denied by blacklist ({reason}): {final_rel}")
-                    self._enforce_dsh_home_policy(final_pair[0], final_pair[1], final_rel)
+                root_final_str = _windows_final_path_from_dir(owning_root)
+                if root_final_str is None:
+                    raise PathEscapeError(f"Could not verify owning root final path: {rel_clean}")
+                root_final_path = Path(root_final_str)
+                if os.path.normcase(str(final_path)) == os.path.normcase(str(root_final_path)):
+                    raise PathEscapeError(f"Opened handle resolved to owning root directory: {rel_clean}")
+                try:
+                    final_rel = final_path.relative_to(root_final_path).as_posix()
+                except ValueError:
+                    rf_norm = os.path.normcase(str(root_final_path)).rstrip("\\/")
+                    fp_norm = os.path.normcase(str(final_path))
+                    if not fp_norm.startswith(rf_norm + os.sep):
+                        raise PathEscapeError(f"Opened handle escaped owning root: {rel_clean}") from None
+                    final_rel = fp_norm[len(rf_norm) + 1 :].replace("\\", "/")
+                if os.path.normcase(final_rel.replace("/", os.sep)) != os.path.normcase(
+                    rel_clean.replace("/", os.sep)
+                ):
+                    raise PathEscapeError(f"Opened handle target changed (TOCTOU): {rel_clean}")
+                blocked, reason = self.is_blacklisted_relpath(final_rel)
+                if blocked:
+                    raise BlacklistedPathError(f"Access denied by blacklist ({reason}): {final_rel}")
+                self._enforce_dsh_home_policy(owning_alias, owning_root, final_rel)
         except Exception:
             os.close(fd)
             raise
@@ -921,12 +1103,13 @@ class SafeReader:
     ) -> int | None:
         """Return byte length of a validated non-symlink regular file, or None if absent/blocked."""
         try:
-            owning_alias, owning_root, _, rel_clean = self._validate_with_root(
+            owning_alias, owning_root, resolved, rel_clean = self._validate_with_root(
                 candidate, base=base, root_alias=root_alias
             )
             if not rel_clean:
                 return None
-            self._check_depth_quota(rel_clean)
+            depth_rel = self._approved_pkg_logical_rel(resolved, fallback_rel=rel_clean)
+            self._check_depth_quota(depth_rel)
             target = owning_root / rel_clean
             lst = os.lstat(target)
             if _is_symlink_or_reparse(lst) or not stat.S_ISREG(lst.st_mode):
@@ -981,8 +1164,16 @@ class SafeReader:
 
         seen: set[Path] = set()
         results: list[Path] = []
-        for match in sorted(base_root.glob(norm_pat)):
+        entries_checked = 0
+        entry_cap = self.max_files_scanned * 4 if self.max_files_scanned is not None else None
+        for match in base_root.glob(norm_pat):
             self._check_duration_quota()
+            entries_checked += 1
+            if entry_cap is not None and entries_checked > entry_cap:
+                raise ScanQuotaExceededError(
+                    "max_files_scanned",
+                    f"Glob scan exceeded entry quota ({entry_cap}).",
+                )
             if not self.allow_symlinks:
                 try:
                     lst = os.lstat(match)
@@ -1004,6 +1195,7 @@ class SafeReader:
             if resolved not in seen:
                 seen.add(resolved)
                 results.append(resolved)
+        results.sort()
         return results
 
     def list_dir_safe(self, candidate: Path | str, base: Path | None = None) -> list[Path]:

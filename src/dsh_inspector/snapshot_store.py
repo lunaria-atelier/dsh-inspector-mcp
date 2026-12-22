@@ -8,7 +8,9 @@ import os
 import re
 import secrets
 import stat
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -202,17 +204,69 @@ class SnapshotStore:
     def index_path(self) -> Path:
         return self.output_dir / INDEX_FILENAME
 
-    def cleanup_orphan_temp_files(self) -> int:
-        """Remove leftover .tmp_* files created by interrupted prior writes."""
-        removed = 0
-        for child in self.output_dir.iterdir():
-            if child.is_file() and child.name.startswith(".tmp_"):
+    @contextmanager
+    def _store_lock(self) -> Iterator[None]:
+        """Acquire an exclusive cross-process lock on .snapshot_store.lock."""
+        lock_path = self.output_dir / ".snapshot_store.lock"
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        locked = False
+        try:
+            if os.name == "posix":
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                locked = True
+            else:
+                import msvcrt
+
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+                os.lseek(fd, 0, os.SEEK_SET)
+                deadline = time.perf_counter() + 10.0
+                while True:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError:
+                        if time.perf_counter() >= deadline:
+                            raise
+                        time.sleep(0.05)
+            yield
+        finally:
+            if locked:
                 try:
-                    _safe_unlink(child)
-                    removed += 1
+                    if os.name == "posix":
+                        import fcntl
+
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    else:
+                        import msvcrt
+
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
                 except OSError:
-                    continue
-        return removed
+                    pass
+            os.close(fd)
+
+    def cleanup_orphan_temp_files(self, *, min_age_seconds: float = 0.0) -> int:
+        """Remove leftover .tmp_* files created by interrupted prior writes."""
+        with self._store_lock():
+            now_ts = time.time()
+            removed = 0
+            for child in self.output_dir.iterdir():
+                if child.is_file() and child.name.startswith(".tmp_"):
+                    try:
+                        if min_age_seconds > 0.0:
+                            age = max(0.0, now_ts - child.stat().st_mtime)
+                            if age < min_age_seconds:
+                                continue
+                        _safe_unlink(child)
+                        removed += 1
+                    except OSError:
+                        continue
+            return removed
 
     def _atomic_write_bytes(self, target_path: Path, raw_bytes: bytes, tmp_prefix: str) -> None:
         tmp_name = f".tmp_{tmp_prefix}_{os.getpid()}_{secrets.token_hex(4)}.json"
@@ -335,96 +389,106 @@ class SnapshotStore:
     ) -> PersistResult:
         """Validate via OutputGuard (mandatory gate), write atomically, and prune history."""
         now_dt = _utc_now(now)
-        try:
-            validated_model, compact_json = self._output_guard.validate_snapshot_for_persist(snapshot)
-        except OutputGuardError as exc:
-            diag = SafeDiagnostic(
-                code=exc.code,
-                severity="error",
-                component="profile_composition",
-                logical_target=None,
-                summary=exc.summary[:240],
+        with self._store_lock():
+            try:
+                validated_model, compact_json = self._output_guard.validate_snapshot_for_persist(snapshot)
+            except OutputGuardError as exc:
+                diag = SafeDiagnostic(
+                    code=exc.code,
+                    severity="error",
+                    component="profile_composition",
+                    logical_target=None,
+                    summary=exc.summary[:240],
+                )
+                idx = self._record_failed_attempt_unlocked([diag], attempted_at=now_dt)
+                return PersistResult(
+                    outcome=idx.last_attempt.outcome,
+                    snapshot_id=None,
+                    index=idx,
+                    error=exc,
+                )
+
+            raw_bytes = compact_json.encode("utf-8")
+            digest = _sha256_digest(raw_bytes)
+            snap_id = validated_model.header.snapshot_id
+            filename = f"{snap_id}.json"
+            snap_path = self.output_dir / filename
+            self._atomic_write_bytes(snap_path, raw_bytes, snap_id)
+
+            old_index = self._try_read_existing_index()
+            old_latest = old_index.latest_valid_snapshot_id if old_index else None
+            old_history = list(old_index.history) if old_index else []
+
+            new_entry = SnapshotHistoryEntry(
+                snapshot_id=snap_id,
+                filename=filename,
+                sha256=digest,
+                collected_at=validated_model.header.collected_at,
+                ttl_seconds=validated_model.header.ttl_seconds,
+                completeness=validated_model.completeness,
+                target_fingerprint=validated_model.header.target_fingerprint,
+                dsh_version=validated_model.environment.installation.dsh_version,
+                byte_size=len(raw_bytes),
             )
-            idx = self.record_failed_attempt([diag], attempted_at=now_dt)
+            dedup_history = [new_entry, *(e for e in old_history if e.snapshot_id != snap_id)]
+            kept_history, pruned_entries = self._apply_retention(
+                dedup_history,
+                latest_id=snap_id,
+                now_dt=now_dt,
+            )
+            kept_ids = {e.snapshot_id for e in kept_history}
+            prev_valid = old_latest if (old_latest and old_latest != snap_id and old_latest in kept_ids) else None
+
+            outcome: RefreshOutcome = "succeeded" if validated_model.completeness == "full" else "partial_saved"
+            attempt_errors: list[SafeDiagnostic] = []
+            if outcome == "partial_saved":
+                for comp in validated_model.components_status:
+                    for diag in comp.errors:
+                        if diag.severity == "error":
+                            attempt_errors.append(diag)
+                        if len(attempt_errors) >= 32:
+                            break
+                    if len(attempt_errors) >= 32:
+                        break
+            new_index = SnapshotStoreIndex(
+                schema_version="0.2.0",
+                latest_valid_snapshot_id=snap_id,
+                previous_valid_snapshot_id=prev_valid,
+                last_attempt=RefreshAttemptRecord(
+                    attempted_at=_format_utc(now_dt),
+                    outcome=outcome,
+                    snapshot_id=snap_id,
+                    errors=attempt_errors,
+                ),
+                retention_policy=RetentionPolicyInfo(
+                    max_snapshots=self.config.max_snapshots,
+                    max_age_days=self.config.max_age_days,
+                ),
+                history=kept_history,
+            )
+            self._write_index_atomic(new_index)
+
+            pruned_ids: list[str] = []
+            for entry in pruned_entries:
+                if entry.filename == f"{entry.snapshot_id}.json":
+                    _safe_unlink(self.output_dir / entry.filename)
+                    pruned_ids.append(entry.snapshot_id)
+            if pruned_ids:
+                _fsync_dir(self.output_dir)
+
             return PersistResult(
-                outcome=idx.last_attempt.outcome,
-                snapshot_id=None,
-                index=idx,
-                error=exc,
-            )
-
-        raw_bytes = compact_json.encode("utf-8")
-        digest = _sha256_digest(raw_bytes)
-        snap_id = validated_model.header.snapshot_id
-        filename = f"{snap_id}.json"
-        snap_path = self.output_dir / filename
-        self._atomic_write_bytes(snap_path, raw_bytes, snap_id)
-
-        old_index = self._try_read_existing_index()
-        old_latest = old_index.latest_valid_snapshot_id if old_index else None
-        old_history = list(old_index.history) if old_index else []
-
-        new_entry = SnapshotHistoryEntry(
-            snapshot_id=snap_id,
-            filename=filename,
-            sha256=digest,
-            collected_at=validated_model.header.collected_at,
-            ttl_seconds=validated_model.header.ttl_seconds,
-            completeness=validated_model.completeness,
-            target_fingerprint=validated_model.header.target_fingerprint,
-            dsh_version=validated_model.environment.installation.dsh_version,
-            byte_size=len(raw_bytes),
-        )
-        dedup_history = [new_entry, *(e for e in old_history if e.snapshot_id != snap_id)]
-        kept_history, pruned_entries = self._apply_retention(
-            dedup_history,
-            latest_id=snap_id,
-            now_dt=now_dt,
-        )
-        kept_ids = {e.snapshot_id for e in kept_history}
-        prev_valid = old_latest if (old_latest and old_latest != snap_id and old_latest in kept_ids) else None
-
-        outcome: RefreshOutcome = "succeeded" if validated_model.completeness == "full" else "partial_saved"
-        new_index = SnapshotStoreIndex(
-            schema_version="0.2.0",
-            latest_valid_snapshot_id=snap_id,
-            previous_valid_snapshot_id=prev_valid,
-            last_attempt=RefreshAttemptRecord(
-                attempted_at=_format_utc(now_dt),
                 outcome=outcome,
                 snapshot_id=snap_id,
-                errors=[],
-            ),
-            retention_policy=RetentionPolicyInfo(
-                max_snapshots=self.config.max_snapshots,
-                max_age_days=self.config.max_age_days,
-            ),
-            history=kept_history,
-        )
-        self._write_index_atomic(new_index)
+                index=new_index,
+                pruned_snapshot_ids=tuple(pruned_ids),
+            )
 
-        pruned_ids: list[str] = []
-        for entry in pruned_entries:
-            if entry.filename == f"{entry.snapshot_id}.json":
-                _safe_unlink(self.output_dir / entry.filename)
-                pruned_ids.append(entry.snapshot_id)
-        if pruned_ids:
-            _fsync_dir(self.output_dir)
-
-        return PersistResult(
-            outcome=outcome,
-            snapshot_id=snap_id,
-            index=new_index,
-            pruned_snapshot_ids=tuple(pruned_ids),
-        )
-
-    def record_failed_attempt(
+    def _record_failed_attempt_unlocked(
         self,
         errors: Sequence[SafeDiagnostic],
         *,
         attempted_at: datetime | None = None,
     ) -> SnapshotStoreIndex:
-        """Record a failed refresh while preserving LKG when verified intact on disk."""
         now_dt = _utc_now(attempted_at)
         safe_errors = list(errors)[:32]
         if not safe_errors:
@@ -439,20 +503,39 @@ class SnapshotStore:
             ]
 
         existing = self._try_read_existing_index()
-        lkg_valid = False
-        if existing is not None and existing.latest_valid_snapshot_id is not None:
-            latest_entry = next(
-                (e for e in existing.history if e.snapshot_id == existing.latest_valid_snapshot_id),
-                None,
-            )
-            if latest_entry is not None and self._verify_snapshot_entry_on_disk(latest_entry) is not None:
-                lkg_valid = True
+        promoted_entry: SnapshotHistoryEntry | None = None
+        intact_history: list[SnapshotHistoryEntry] = []
+        if existing is not None and existing.history:
+            ordered_candidates: list[SnapshotHistoryEntry] = []
+            if existing.latest_valid_snapshot_id is not None:
+                latest_entry = next(
+                    (e for e in existing.history if e.snapshot_id == existing.latest_valid_snapshot_id),
+                    None,
+                )
+                if latest_entry is not None:
+                    ordered_candidates.append(latest_entry)
+            for e in existing.history:
+                if e not in ordered_candidates:
+                    ordered_candidates.append(e)
+            for cand in ordered_candidates:
+                if self._verify_snapshot_entry_on_disk(cand) is not None:
+                    if promoted_entry is None:
+                        promoted_entry = cand
+                    intact_history.append(cand)
 
-        if existing is not None and lkg_valid:
+        if existing is not None and promoted_entry is not None:
+            if promoted_entry.snapshot_id == existing.latest_valid_snapshot_id:
+                new_latest_id = existing.latest_valid_snapshot_id
+                new_prev_id = existing.previous_valid_snapshot_id
+                new_history = existing.history
+            else:
+                new_latest_id = promoted_entry.snapshot_id
+                new_prev_id = intact_history[1].snapshot_id if len(intact_history) > 1 else None
+                new_history = intact_history
             updated = SnapshotStoreIndex(
                 schema_version="0.2.0",
-                latest_valid_snapshot_id=existing.latest_valid_snapshot_id,
-                previous_valid_snapshot_id=existing.previous_valid_snapshot_id,
+                latest_valid_snapshot_id=new_latest_id,
+                previous_valid_snapshot_id=new_prev_id,
                 last_attempt=RefreshAttemptRecord(
                     attempted_at=_format_utc(now_dt),
                     outcome="failed_kept_previous",
@@ -463,7 +546,7 @@ class SnapshotStore:
                     max_snapshots=self.config.max_snapshots,
                     max_age_days=self.config.max_age_days,
                 ),
-                history=existing.history,
+                history=new_history,
             )
         else:
             updated = SnapshotStoreIndex(
@@ -484,6 +567,16 @@ class SnapshotStore:
             )
         self._write_index_atomic(updated)
         return updated
+
+    def record_failed_attempt(
+        self,
+        errors: Sequence[SafeDiagnostic],
+        *,
+        attempted_at: datetime | None = None,
+    ) -> SnapshotStoreIndex:
+        """Record a failed refresh while preserving or promoting an intact LKG snapshot."""
+        with self._store_lock():
+            return self._record_failed_attempt_unlocked(errors, attempted_at=attempted_at)
 
     def load_index(self) -> SnapshotStoreIndex:
         """Load and strictly validate SnapshotStoreIndex (fail-closed on corruption/version)."""

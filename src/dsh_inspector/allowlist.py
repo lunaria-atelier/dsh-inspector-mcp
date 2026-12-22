@@ -67,10 +67,6 @@ BUILTIN_ADAPTER_SPECS: dict[str, dict[str, FieldSpec]] = {
         "toolName": ("string", None),
         "modelSelection": ("boolean", None),
     },
-    "fictional.diagram_helper.v1": {
-        "max_tokens": ("number", None),
-        "format": ("enum", ("mermaid", "plantuml", "graphviz", "svg")),
-    },
 }
 
 
@@ -225,7 +221,7 @@ def _matches_comparator_set(version: ParsedSemVer, group: str) -> bool | None:
         comparators.extend(comps)
 
     if not comparators and any_wildcard:
-        return True
+        return not bool(version.prerelease)
 
     for op, target in comparators:
         cmp_val = _compare_semver(version, target)
@@ -242,7 +238,7 @@ def _matches_comparator_set(version: ParsedSemVer, group: str) -> bool | None:
 
     # npm prerelease rule: a prerelease version matches a comparator set only if
     # at least one comparator specifies a prerelease tag on the exact same core tuple.
-    if version.prerelease and not any_wildcard:
+    if version.prerelease:
         has_matching_pre_tuple = any(
             bool(target.prerelease) and target.core_tuple == version.core_tuple
             for _, target in comparators

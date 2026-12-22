@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 
 import pytest
@@ -185,12 +184,29 @@ def test_all_five_quotas_enforced(tmp_path: Path) -> None:
         r_bytes.read_text("b.txt")
     assert ei3.value.quota_kind == "max_total_bytes"
 
-    # 5. max_duration_seconds
-    r_dur = SafeReader(dsh_root=profile, max_duration_seconds=0.0)
-    time.sleep(0.01)
+    # 5. max_duration_seconds (backdate clock deterministically instead of sleeping).
+    r_dur = SafeReader(dsh_root=profile, max_duration_seconds=0.1)
+    r_dur._started_monotonic -= 1.0
     with pytest.raises(ScanQuotaExceededError) as ei4:
         r_dur.read_text("a.txt")
     assert ei4.value.quota_kind == "max_duration_seconds"
+
+
+def test_glob_files_enforces_lazy_entry_quota(tmp_path: Path) -> None:
+    _, _, profile, _ = _make_reader_env(tmp_path)
+    logs_dir = profile / "logs"
+    logs_dir.mkdir()
+    for i in range(12):
+        (logs_dir / f"run_{i:02d}.log").write_text("ok\n", encoding="utf-8")
+
+    reader = SafeReader(
+        dsh_root=profile,
+        max_files_scanned=2,
+        forbid_log_files=False,
+    )
+    with pytest.raises(ScanQuotaExceededError) as ei:
+        reader.glob_files("logs/*.log", base=profile)
+    assert ei.value.quota_kind == "max_files_scanned"
 
 
 def test_cordis_yaml_non_executing_js_tags_and_cycle_rejection() -> None:
@@ -238,6 +254,16 @@ def test_cordis_yaml_non_executing_js_tags_and_cycle_rejection() -> None:
     ref_ns = JsExpressionRef.model_validate(non_scalar["fn"])
     assert ref_ns.expression_class == "opaque"
     assert "CANARY_LIST_JS" not in json.dumps(non_scalar)
+
+    # Duplicate mapping keys are rejected (matching js-yaml 4 semantics).
+    with pytest.raises(CordisYamlError):
+        parse_cordis_yaml("a: 1\na: 2\n")
+
+    # Single YAML merge key with override remains valid; duplicate merge keys are rejected.
+    merged = parse_cordis_yaml("base: &b\n  a: 1\n  b: 2\nchild:\n  <<: *b\n  b: 9\n")
+    assert merged["child"] == {"a": 1, "b": 9}
+    with pytest.raises(CordisYamlError):
+        parse_cordis_yaml("b1: &b1\n  a: 1\nb2: &b2\n  b: 2\nc:\n  <<: *b1\n  <<: *b2\n")
 
     # Precedence sanity: homedir wins over builtin_module_accessor.
     assert (
