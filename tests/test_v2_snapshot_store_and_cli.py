@@ -442,6 +442,86 @@ def test_persist_snapshot_filters_and_quarantines_corrupted_old_latest_and_histo
     assert prev_view_c.snapshot.header.snapshot_id == s2_id
 
 
+def test_persist_snapshot_rolls_back_new_file_when_index_write_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _make_store(tmp_path, max_snapshots=3, max_age_days=7)
+    base_dt = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    s1 = _load_sample_snapshot("snap_20261222T100000Z_000000000021", "2026-12-22T10:00:00Z")
+    s2 = _load_sample_snapshot("snap_20261222T110000Z_000000000022", "2026-12-22T11:00:00Z")
+    s1_id = s1["header"]["snapshot_id"]
+    s2_id = s2["header"]["snapshot_id"]
+
+    res1 = store.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
+    assert res1.outcome == "succeeded"
+    assert res1.index.latest_valid_snapshot_id == s1_id
+
+    orig_write = SnapshotStore._atomic_write_bytes
+
+    def _fail_index_write(self: SnapshotStore, target_path: Path, raw_bytes: bytes, tmp_prefix: str) -> None:
+        if target_path.name == "index.json":
+            raise OSError(errno.ENOSPC, "index disk full")
+        orig_write(self, target_path, raw_bytes, tmp_prefix)
+
+    monkeypatch.setattr(SnapshotStore, "_atomic_write_bytes", _fail_index_write)
+    with pytest.raises(OSError):
+        store.persist_snapshot(s2, now=base_dt)
+
+    assert not (store.output_dir / f"{s2_id}.json").exists()
+    assert not list(store.output_dir.glob(".tmp_*"))
+    assert (store.output_dir / f"{s1_id}.json").is_file()
+    idx = store.load_index()
+    assert idx.latest_valid_snapshot_id == s1_id
+    assert [e.snapshot_id for e in idx.history] == [s1_id]
+    view = store.load_snapshot(now=base_dt)
+    assert view.snapshot.header.snapshot_id == s1_id
+
+
+def test_cleanup_unreferenced_snapshots_reclaims_crash_orphans_and_preserves_referenced_and_corrupt(
+    tmp_path: Path,
+) -> None:
+    base_dt = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    s1 = _load_sample_snapshot("snap_20261222T100000Z_000000000031", "2026-12-22T10:00:00Z")
+    s2 = _load_sample_snapshot("snap_20261222T110000Z_000000000032", "2026-12-22T11:00:00Z")
+    s1_id = s1["header"]["snapshot_id"]
+    s2_id = s2["header"]["snapshot_id"]
+
+    # Sub-case A: orphan crash snapshot removed; referenced s1 and .corrupt_* preserved.
+    store = _make_store(tmp_path / "case_a", max_snapshots=3, max_age_days=7)
+    store.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
+    orphan_a = store.output_dir / "snap_20261222T123000Z_deadbeef0001.json"
+    orphan_a.write_text("{}", encoding="utf-8")
+    os.chmod(orphan_a, 0o440 if os.name == "posix" else stat.S_IREAD)
+    corrupt_keep = store.output_dir / ".corrupt_snap_20261222T110000Z_000000000099.json"
+    corrupt_keep.write_text("{corrupt", encoding="utf-8")
+
+    assert store.cleanup_unreferenced_snapshots() == 1
+    assert not orphan_a.exists()
+    assert (store.output_dir / f"{s1_id}.json").is_file()
+    assert corrupt_keep.is_file()
+
+    # Sub-case B: fail-safe when index.json exists with unsupported schema version.
+    _tamper_file(store.index_path, '{"schema_version":"0.1.0"}')
+    orphan_b = store.output_dir / "snap_20261222T124000Z_deadbeef0002.json"
+    orphan_b.write_text("{}", encoding="utf-8")
+    assert store.cleanup_unreferenced_snapshots() == 0
+    assert (store.output_dir / f"{s1_id}.json").is_file()
+    assert orphan_b.is_file()
+
+    # Sub-case C: persist_snapshot automatically sweeps unreferenced snap_*.json after index commit.
+    store_c = _make_store(tmp_path / "sweep", max_snapshots=3, max_age_days=7)
+    store_c.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
+    orphan_c = store_c.output_dir / "snap_20261222T125000Z_deadbeef0003.json"
+    orphan_c.write_text("{}", encoding="utf-8")
+    os.chmod(orphan_c, 0o440 if os.name == "posix" else stat.S_IREAD)
+
+    res_c = store_c.persist_snapshot(s2, now=base_dt)
+    assert res_c.outcome == "succeeded"
+    assert [e.snapshot_id for e in res_c.index.history] == [s2_id, s1_id]
+    assert not orphan_c.exists()
+
+
 def _build_workstation_leak_patterns(
     current_user: str,
     home_path: Path,

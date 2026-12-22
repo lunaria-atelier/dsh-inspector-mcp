@@ -29,6 +29,7 @@ from dsh_inspector.contracts.envelope import (
     SnapshotEnvelopeMeta,
 )
 from dsh_inspector.contracts.snapshot import (
+    SNAPSHOT_FILENAME_PATTERN,
     ArchitectureSnapshot,
     RefreshAttemptRecord,
     RefreshOutcome,
@@ -40,6 +41,7 @@ from dsh_inspector.output_guard import OutputGuard, OutputGuardError, audit_payl
 
 INDEX_FILENAME = "index.json"
 _SNAPSHOT_ID_RE = re.compile(SNAPSHOT_ID_PATTERN)
+_SNAPSHOT_FILENAME_RE = re.compile(SNAPSHOT_FILENAME_PATTERN)
 _O_EXCL_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL
 
 
@@ -295,6 +297,50 @@ class SnapshotStore:
                         continue
             return removed
 
+    def _cleanup_unreferenced_snapshots_unlocked(
+        self,
+        referenced_filenames: set[str],
+        *,
+        min_age_seconds: float = 0.0,
+    ) -> int:
+        now_ts = time.time()
+        removed = 0
+        for child in self.output_dir.iterdir():
+            if not child.is_file():
+                continue
+            if _SNAPSHOT_FILENAME_RE.fullmatch(child.name) is None:
+                continue
+            if child.name in referenced_filenames:
+                continue
+            try:
+                if min_age_seconds > 0.0:
+                    age = max(0.0, now_ts - child.stat().st_mtime)
+                    if age < min_age_seconds:
+                        continue
+                _safe_unlink(child)
+                removed += 1
+            except OSError:
+                continue
+        if removed > 0:
+            _fsync_dir(self.output_dir)
+        return removed
+
+    def cleanup_unreferenced_snapshots(self, *, min_age_seconds: float = 0.0) -> int:
+        """Remove unreferenced snap_*.json files left behind after interrupted writes."""
+        with self._store_lock():
+            if self.index_path.exists():
+                existing = self._try_read_existing_index()
+                if existing is None:
+                    # Fail-safe: never delete snapshot files when index.json is unreadable/unsupported.
+                    return 0
+                referenced = {e.filename for e in existing.history}
+            else:
+                referenced = set()
+            return self._cleanup_unreferenced_snapshots_unlocked(
+                referenced,
+                min_age_seconds=min_age_seconds,
+            )
+
     def _atomic_write_bytes(self, target_path: Path, raw_bytes: bytes, tmp_prefix: str) -> None:
         tmp_name = f".tmp_{tmp_prefix}_{os.getpid()}_{secrets.token_hex(4)}.json"
         tmp_path = self.output_dir / tmp_name
@@ -440,13 +486,14 @@ class SnapshotStore:
             snap_id = validated_model.header.snapshot_id
             filename = f"{snap_id}.json"
             snap_path = self.output_dir / filename
-            self._atomic_write_bytes(snap_path, raw_bytes, snap_id)
 
             old_index = self._try_read_existing_index()
-            intact_old_history, corrupted_old_ids = self._verify_and_clean_existing_history(
+            already_indexed = old_index is not None and any(e.snapshot_id == snap_id for e in old_index.history)
+            intact_old_history, corrupted_old_entries = self._inspect_existing_history(
                 old_index,
                 exclude_snapshot_id=snap_id,
             )
+            corrupted_old_ids = [e.snapshot_id for e in corrupted_old_entries]
 
             new_entry = SnapshotHistoryEntry(
                 snapshot_id=snap_id,
@@ -495,14 +542,30 @@ class SnapshotStore:
                 ),
                 history=kept_history,
             )
-            self._write_index_atomic(new_index)
 
+            self._atomic_write_bytes(snap_path, raw_bytes, snap_id)
+            try:
+                self._write_index_atomic(new_index)
+            except Exception:
+                if not already_indexed:
+                    try:
+                        _safe_unlink(snap_path)
+                        _fsync_dir(self.output_dir)
+                    except OSError:
+                        pass
+                raise
+
+            quarantined_any = self._quarantine_entries(corrupted_old_entries)
             pruned_ids: list[str] = []
             for entry in pruned_entries:
                 if entry.filename == f"{entry.snapshot_id}.json":
-                    _safe_unlink(self.output_dir / entry.filename)
-                    pruned_ids.append(entry.snapshot_id)
-            if pruned_ids:
+                    try:
+                        _safe_unlink(self.output_dir / entry.filename)
+                        pruned_ids.append(entry.snapshot_id)
+                    except OSError:
+                        continue
+            self._cleanup_unreferenced_snapshots_unlocked({e.filename for e in kept_history})
+            if quarantined_any or pruned_ids:
                 _fsync_dir(self.output_dir)
 
             return PersistResult(
@@ -512,26 +575,34 @@ class SnapshotStore:
                 pruned_snapshot_ids=tuple(pruned_ids),
             )
 
-    def _quarantine_corrupt_snapshot_file(self, entry: SnapshotHistoryEntry) -> None:
+    def _quarantine_corrupt_snapshot_file(self, entry: SnapshotHistoryEntry) -> bool:
         if entry.filename != f"{entry.snapshot_id}.json":
-            return
+            return False
         snap_path = self.output_dir / entry.filename
         if not snap_path.is_file():
-            return
+            return False
         quarantine_path = self.output_dir / f".corrupt_{entry.filename}"
         try:
             _clear_readonly_for_replace_win32(snap_path)
             _clear_readonly_for_replace_win32(quarantine_path)
             os.replace(snap_path, quarantine_path)
+            return True
         except OSError:
-            return
+            return False
 
-    def _verify_and_clean_existing_history(
+    def _quarantine_entries(self, entries: Sequence[SnapshotHistoryEntry]) -> bool:
+        quarantined_any = False
+        for entry in entries:
+            if self._quarantine_corrupt_snapshot_file(entry):
+                quarantined_any = True
+        return quarantined_any
+
+    def _inspect_existing_history(
         self,
         existing: SnapshotStoreIndex | None,
         *,
         exclude_snapshot_id: str | None = None,
-    ) -> tuple[list[SnapshotHistoryEntry], list[str]]:
+    ) -> tuple[list[SnapshotHistoryEntry], list[SnapshotHistoryEntry]]:
         if existing is None or not existing.history:
             return [], []
 
@@ -551,16 +622,15 @@ class SnapshotStore:
                 seen_ids.add(entry.snapshot_id)
 
         intact_history: list[SnapshotHistoryEntry] = []
-        corrupted_ids: list[str] = []
+        corrupted_entries: list[SnapshotHistoryEntry] = []
         for cand in ordered_candidates:
             if exclude_snapshot_id is not None and cand.snapshot_id == exclude_snapshot_id:
                 continue
             if self._verify_snapshot_entry_on_disk(cand) is not None:
                 intact_history.append(cand)
             else:
-                corrupted_ids.append(cand.snapshot_id)
-                self._quarantine_corrupt_snapshot_file(cand)
-        return intact_history, corrupted_ids
+                corrupted_entries.append(cand)
+        return intact_history, corrupted_entries
 
     def _record_failed_attempt_unlocked(
         self,
@@ -582,7 +652,8 @@ class SnapshotStore:
             ]
 
         existing = self._try_read_existing_index()
-        intact_history, corrupted_ids = self._verify_and_clean_existing_history(existing)
+        intact_history, corrupted_entries = self._inspect_existing_history(existing)
+        corrupted_ids = [e.snapshot_id for e in corrupted_entries]
         safe_errors = _append_corruption_diagnostics(safe_errors, corrupted_ids)
 
         if intact_history:
@@ -622,6 +693,8 @@ class SnapshotStore:
                 history=[],
             )
         self._write_index_atomic(updated)
+        if self._quarantine_entries(corrupted_entries):
+            _fsync_dir(self.output_dir)
         return updated
 
     def record_failed_attempt(

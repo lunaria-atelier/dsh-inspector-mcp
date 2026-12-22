@@ -199,6 +199,7 @@ def _cmd_snapshot(args: argparse.Namespace) -> int:
 
     try:
         store.cleanup_orphan_temp_files()
+        store.cleanup_unreferenced_snapshots()
         prev_latest: str | None = None
         try:
             prev_latest = store.load_index().latest_valid_snapshot_id
