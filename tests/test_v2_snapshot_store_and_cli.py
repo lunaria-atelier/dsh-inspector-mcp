@@ -8,6 +8,7 @@ import getpass
 import json
 import os
 import re
+import socket
 import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -56,6 +57,18 @@ def _make_store(
         file_mode_octal=file_mode_octal,  # type: ignore[arg-type]
     )
     return SnapshotStore(cfg)
+
+
+def _tamper_file(path: Path, content: str) -> None:
+    orig_mode = stat.S_IMODE(path.stat().st_mode)
+    if os.name == "posix":
+        os.chmod(path, orig_mode | stat.S_IWUSR)
+    else:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    try:
+        path.write_text(content, encoding="utf-8")
+    finally:
+        os.chmod(path, orig_mode)
 
 
 def test_atomic_persist_output_guard_gate_and_permissions(tmp_path: Path) -> None:
@@ -128,15 +141,13 @@ def test_failed_no_valid_snapshot_and_tamper_and_unsupported_version(tmp_path: P
     snap = _load_sample_snapshot("snap_20261222T120000Z_abcdef012345", "2026-12-22T12:00:00Z")
     res = store.persist_snapshot(snap)
     snap_path = store.output_dir / f"{res.snapshot_id}.json"
-    if os.name == "nt":
-        os.chmod(snap_path, stat.S_IREAD | stat.S_IWRITE)
-    snap_path.write_text(snap_path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    _tamper_file(snap_path, snap_path.read_text(encoding="utf-8") + " ")
     with pytest.raises(OutputGuardError) as ei2:
         store.load_snapshot(res.snapshot_id)
     assert ei2.value.code == "ERR_SNAPSHOT_CORRUPTED"
 
     # Unsupported schema_version in index -> ERR_SNAPSHOT_SCHEMA_UNSUPPORTED.
-    store.index_path.write_text('{"schema_version":"0.1.0"}', encoding="utf-8")
+    _tamper_file(store.index_path, '{"schema_version":"0.1.0"}')
     with pytest.raises(OutputGuardError) as ei3:
         store.load_index()
     assert ei3.value.code == "ERR_SNAPSHOT_SCHEMA_UNSUPPORTED"
@@ -248,9 +259,7 @@ def test_record_failed_attempt_promotes_older_intact_snapshot(tmp_path: Path) ->
 
     # Corrupt latest snapshot on disk while leaving s1 intact.
     s2_path = store.output_dir / f"{s2['header']['snapshot_id']}.json"
-    if os.name == "nt":
-        os.chmod(s2_path, stat.S_IREAD | stat.S_IWRITE)
-    s2_path.write_text("{corrupt", encoding="utf-8")
+    _tamper_file(s2_path, "{corrupt")
 
     idx = store.record_failed_attempt(
         [
@@ -322,24 +331,218 @@ def test_cli_snapshot_storage_oserror_records_failure_without_traceback(
     assert "ERR_COMPONENT_COLLECTION_FAILED" in payload["error_codes"]
 
 
-def test_no_workstation_path_or_username_leakage_in_phase2_files() -> None:
+def test_record_failed_attempt_scrubs_corrupted_older_history_when_latest_intact(tmp_path: Path) -> None:
+    store = _make_store(tmp_path, max_snapshots=3, max_age_days=7)
+    base_dt = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+
+    s1 = _load_sample_snapshot("snap_20261222T090000Z_000000000001", "2026-12-22T09:00:00Z")
+    s2 = _load_sample_snapshot("snap_20261222T100000Z_000000000002", "2026-12-22T10:00:00Z")
+    s3 = _load_sample_snapshot("snap_20261222T110000Z_000000000003", "2026-12-22T11:00:00Z")
+    s1_id = s1["header"]["snapshot_id"]
+    s2_id = s2["header"]["snapshot_id"]
+    s3_id = s3["header"]["snapshot_id"]
+    store.persist_snapshot(s1, now=base_dt - timedelta(hours=3))
+    store.persist_snapshot(s2, now=base_dt - timedelta(hours=2))
+    store.persist_snapshot(s3, now=base_dt - timedelta(hours=1))
+
+    # Corrupt middle entry s2 while keeping latest (s3) and oldest (s1) intact.
+    s2_path = store.output_dir / f"{s2_id}.json"
+    _tamper_file(s2_path, "{corrupt")
+
+    fail_diag = SafeDiagnostic(
+        code="ERR_COMPONENT_COLLECTION_FAILED",
+        severity="error",
+        component="profile_composition",
+        logical_target=None,
+        summary="Refresh failed.",
+    )
+    idx = store.record_failed_attempt([fail_diag], attempted_at=base_dt)
+    assert idx.last_attempt.outcome == "failed_kept_previous"
+    assert idx.latest_valid_snapshot_id == s3_id
+    assert idx.previous_valid_snapshot_id == s1_id
+    assert [e.snapshot_id for e in idx.history] == [s3_id, s1_id]
+    assert any(d.code == "ERR_SNAPSHOT_CORRUPTED" and d.logical_target == s2_id for d in idx.last_attempt.errors)
+    assert not s2_path.exists()
+    assert (store.output_dir / f".corrupt_{s2_id}.json").is_file()
+
+    latest_view = store.load_snapshot(idx.latest_valid_snapshot_id, now=base_dt)
+    assert latest_view.snapshot.header.snapshot_id == s3_id
+    assert latest_view.meta.freshness == "stale_due_to_failed_refresh"
+    prev_view = store.load_snapshot(idx.previous_valid_snapshot_id, now=base_dt)
+    assert prev_view.snapshot.header.snapshot_id == s1_id
+
+    # Now also corrupt s1 while s3 remains intact -> previous becomes None and history shrinks to [s3].
+    s1_path = store.output_dir / f"{s1_id}.json"
+    _tamper_file(s1_path, "{corrupt")
+    idx2 = store.record_failed_attempt([fail_diag], attempted_at=base_dt + timedelta(minutes=1))
+    assert idx2.last_attempt.outcome == "failed_kept_previous"
+    assert idx2.latest_valid_snapshot_id == s3_id
+    assert idx2.previous_valid_snapshot_id is None
+    assert [e.snapshot_id for e in idx2.history] == [s3_id]
+    assert any(d.code == "ERR_SNAPSHOT_CORRUPTED" and d.logical_target == s1_id for d in idx2.last_attempt.errors)
+    assert not s1_path.exists()
+    assert (store.output_dir / f".corrupt_{s1_id}.json").is_file()
+
+
+def test_persist_snapshot_filters_and_quarantines_corrupted_old_latest_and_history(tmp_path: Path) -> None:
+    base_dt = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    s1 = _load_sample_snapshot("snap_20261222T090000Z_000000000011", "2026-12-22T09:00:00Z")
+    s2 = _load_sample_snapshot("snap_20261222T100000Z_000000000012", "2026-12-22T10:00:00Z")
+    s3 = _load_sample_snapshot("snap_20261222T110000Z_000000000013", "2026-12-22T11:00:00Z")
+    s1_id = s1["header"]["snapshot_id"]
+    s2_id = s2["header"]["snapshot_id"]
+    s3_id = s3["header"]["snapshot_id"]
+
+    # Sub-case A: 2-snapshot repro where old latest s1 is corrupted before persisting s2.
+    store_a = _make_store(tmp_path / "case_a", max_snapshots=2, max_age_days=7)
+    store_a.persist_snapshot(s1, now=base_dt - timedelta(hours=2))
+    s1_path_a = store_a.output_dir / f"{s1_id}.json"
+    _tamper_file(s1_path_a, "{corrupt")
+    res_a = store_a.persist_snapshot(s2, now=base_dt - timedelta(hours=1))
+    assert res_a.outcome == "succeeded"
+    assert res_a.index.latest_valid_snapshot_id == s2_id
+    assert res_a.index.previous_valid_snapshot_id is None
+    assert [e.snapshot_id for e in res_a.index.history] == [s2_id]
+    assert not s1_path_a.exists()
+    assert (store_a.output_dir / f".corrupt_{s1_id}.json").is_file()
+    assert any(d.code == "ERR_SNAPSHOT_CORRUPTED" and d.logical_target == s1_id for d in res_a.index.last_attempt.errors)
+
+    # Sub-case B: max_snapshots=2 with corrupted old latest s2 preserves intact older s1.
+    store_b = _make_store(tmp_path / "case_b", max_snapshots=2, max_age_days=7)
+    store_b.persist_snapshot(s1, now=base_dt - timedelta(hours=3))
+    store_b.persist_snapshot(s2, now=base_dt - timedelta(hours=2))
+    s2_path_b = store_b.output_dir / f"{s2_id}.json"
+    _tamper_file(s2_path_b, "{corrupt")
+    res_b = store_b.persist_snapshot(s3, now=base_dt - timedelta(hours=1))
+    assert res_b.outcome == "succeeded"
+    assert res_b.index.latest_valid_snapshot_id == s3_id
+    assert res_b.index.previous_valid_snapshot_id == s1_id
+    assert [e.snapshot_id for e in res_b.index.history] == [s3_id, s1_id]
+    assert not s2_path_b.exists()
+    assert (store_b.output_dir / f".corrupt_{s2_id}.json").is_file()
+    assert any(d.code == "ERR_SNAPSHOT_CORRUPTED" and d.logical_target == s2_id for d in res_b.index.last_attempt.errors)
+    prev_view_b = store_b.load_snapshot(res_b.index.previous_valid_snapshot_id, now=base_dt)
+    assert prev_view_b.snapshot.header.snapshot_id == s1_id
+
+    # Sub-case C: corrupted older entry s1 while old latest s2 remains intact.
+    store_c = _make_store(tmp_path / "case_c", max_snapshots=3, max_age_days=7)
+    store_c.persist_snapshot(s1, now=base_dt - timedelta(hours=3))
+    store_c.persist_snapshot(s2, now=base_dt - timedelta(hours=2))
+    s1_path_c = store_c.output_dir / f"{s1_id}.json"
+    _tamper_file(s1_path_c, "{corrupt")
+    res_c = store_c.persist_snapshot(s3, now=base_dt - timedelta(hours=1))
+    assert res_c.outcome == "succeeded"
+    assert res_c.index.latest_valid_snapshot_id == s3_id
+    assert res_c.index.previous_valid_snapshot_id == s2_id
+    assert [e.snapshot_id for e in res_c.index.history] == [s3_id, s2_id]
+    assert not s1_path_c.exists()
+    assert (store_c.output_dir / f".corrupt_{s1_id}.json").is_file()
+    assert any(d.code == "ERR_SNAPSHOT_CORRUPTED" and d.logical_target == s1_id for d in res_c.index.last_attempt.errors)
+    prev_view_c = store_c.load_snapshot(res_c.index.previous_valid_snapshot_id, now=base_dt)
+    assert prev_view_c.snapshot.header.snapshot_id == s2_id
+
+
+def _build_workstation_leak_patterns(
+    current_user: str,
+    home_path: Path,
+    hostname: str,
+) -> tuple[tuple[str, re.Pattern[str]], ...]:
     patterns: list[tuple[str, re.Pattern[str]]] = [
-        ("win_drive_z", re.compile(r"(?i)" + "z:" + r"\\")),
-        ("win_users", re.compile(r"(?i)" + "c:\\\\" + "us" + "ers" + r"\\")),
+        ("win_drive_z", re.compile(r"(?i)" + "z:" + r"[\\/]")),
+        ("win_users", re.compile(r"(?i)[A-Za-z]:[\\/]" + "us" + "ers" + r"[\\/]")),
         ("mac_users", re.compile("/" + "Us" + "ers/")),
         ("linux_home", re.compile("/" + "ho" + "me/")),
     ]
-    current_user = getpass.getuser().strip()
-    if len(current_user) >= 4 and current_user.lower() not in {"user", "root", "test", "admin", "runner"}:
-        patterns.append(("current_user", re.compile(r"(?i)\b" + re.escape(current_user) + r"\b")))
-    home_leaf = Path.home().name.strip()
+    posix_home = home_path.as_posix().rstrip("/")
+    if len(posix_home) >= 4 and posix_home.lower() not in {"/root", "/home", "/tmp", "/var"}:
+        patterns.append(
+            (
+                "home_path_posix",
+                re.compile(re.escape(posix_home) + r"(?=$|[\\/\"'`\s,;)\]}])", re.IGNORECASE),
+            )
+        )
+    native_home = str(home_path).rstrip("\\/")
     if (
-        len(home_leaf) >= 4
-        and home_leaf.lower() != current_user.lower()
-        and home_leaf.lower() not in {"user", "root", "home", "runner"}
+        native_home != posix_home
+        and len(native_home) >= 4
+        and native_home.lower() not in {"/root", "/home", "/tmp", "/var"}
     ):
-        patterns.append(("home_dir_leaf", re.compile(r"(?i)\b" + re.escape(home_leaf) + r"\b")))
-    forbidden = tuple(patterns)
+        patterns.append(
+            (
+                "home_path_native",
+                re.compile(re.escape(native_home) + r"(?=$|[\\/\"'`\s,;)\]}])", re.IGNORECASE),
+            )
+        )
+
+    user_tokens: list[str] = []
+    for candidate in (current_user.strip(), home_path.name.strip()):
+        if len(candidate) >= 3 and candidate.lower() not in {t.lower() for t in user_tokens}:
+            user_tokens.append(candidate)
+
+    clean_host = hostname.strip()
+    check_host = len(clean_host) >= 3 and clean_host.lower() not in {"localhost", "example", "example.com"}
+
+    for tok in user_tokens:
+        esc_tok = re.escape(tok)
+        patterns.append(
+            (
+                "tilde_user",
+                re.compile(rf"(?i)(?<![A-Za-z0-9_.-])~{esc_tok}[\\/]"),
+            )
+        )
+        patterns.append(
+            (
+                "user_env_assign",
+                re.compile(rf"(?i)\b(?:USER|USERNAME|LOGNAME)\s*[:=]\s*['\"]?{esc_tok}(?=$|['\"\s,;])"),
+            )
+        )
+        if check_host:
+            patterns.append(
+                (
+                    "user_at_host",
+                    re.compile(
+                        rf"(?i)(?<![A-Za-z0-9_.-]){esc_tok}@{re.escape(clean_host)}(?![A-Za-z0-9_.-])"
+                    ),
+                )
+            )
+    return tuple(patterns)
+
+
+def test_workstation_leak_patterns_do_not_false_positive_on_common_runner_usernames() -> None:
+    sim_user = "ag" + "ent"
+    sim_host = "ci-linux-01"
+    sim_home = Path("/" + "ho" + "me/" + sim_user)
+    patterns = _build_workstation_leak_patterns(sim_user, sim_home, sim_host)
+
+    benign_lines = [
+        "dsh-agent-preset",
+        "agent_id = 'ok'",
+        "my_agent",
+        "~/alice/tool",
+        "'C:" + "Us" + "ers\\\\alice\\\\tool'",
+    ]
+    for line in benign_lines:
+        matched = [label for label, pat in patterns if pat.search(line)]
+        assert not matched, f"Unexpected match for benign line {line!r}: {matched}"
+
+    leak_lines = [
+        "/" + "ho" + "me/" + sim_user + "/dsh",
+        f"~{sim_user}/.dsh",
+        f"USER={sim_user}",
+        f"{sim_user}@{sim_host}",
+        "C:\\" + "Us" + "ers\\" + sim_user + "\\dsh",
+    ]
+    for line in leak_lines:
+        matched = [label for label, pat in patterns if pat.search(line)]
+        assert matched, f"Expected workstation leak pattern to catch {line!r}"
+
+
+def test_no_workstation_path_or_username_leakage_in_phase2_files() -> None:
+    forbidden = _build_workstation_leak_patterns(
+        getpass.getuser(),
+        Path.home(),
+        socket.gethostname(),
+    )
     targets = [
         REPO_ROOT / "src" / "dsh_inspector" / "safe_reader.py",
         REPO_ROOT / "src" / "dsh_inspector" / "cordis_yaml.py",

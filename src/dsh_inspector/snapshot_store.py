@@ -144,6 +144,33 @@ def _is_supported_schema_version(ver: Any) -> bool:
     return isinstance(ver, str) and ver.startswith("0.2.")
 
 
+def _append_corruption_diagnostics(
+    base_errors: list[SafeDiagnostic],
+    corrupted_ids: Sequence[str],
+) -> list[SafeDiagnostic]:
+    if not corrupted_ids:
+        return base_errors[:32]
+    corrupt_diags = [
+        SafeDiagnostic(
+            code="ERR_SNAPSHOT_CORRUPTED",
+            severity="error",
+            component="profile_composition",
+            logical_target=cid,
+            summary=(
+                "Corrupted snapshot payload detected in store history "
+                "and quarantined during integrity verification."
+            ),
+        )
+        for cid in corrupted_ids
+    ]
+    corrupt_budget = min(
+        len(corrupt_diags),
+        32 if not base_errors else max(1, 32 - len(base_errors)),
+    )
+    base_budget = 32 - corrupt_budget
+    return [*base_errors[:base_budget], *corrupt_diags[:corrupt_budget]]
+
+
 def _validate_snapshot_id(snapshot_id: str) -> str:
     if not isinstance(snapshot_id, str) or _SNAPSHOT_ID_RE.fullmatch(snapshot_id) is None:
         raise OutputGuardError("ERR_INVALID_PARAMETER", "Invalid snapshot identifier format.")
@@ -416,8 +443,10 @@ class SnapshotStore:
             self._atomic_write_bytes(snap_path, raw_bytes, snap_id)
 
             old_index = self._try_read_existing_index()
-            old_latest = old_index.latest_valid_snapshot_id if old_index else None
-            old_history = list(old_index.history) if old_index else []
+            intact_old_history, corrupted_old_ids = self._verify_and_clean_existing_history(
+                old_index,
+                exclude_snapshot_id=snap_id,
+            )
 
             new_entry = SnapshotHistoryEntry(
                 snapshot_id=snap_id,
@@ -430,14 +459,13 @@ class SnapshotStore:
                 dsh_version=validated_model.environment.installation.dsh_version,
                 byte_size=len(raw_bytes),
             )
-            dedup_history = [new_entry, *(e for e in old_history if e.snapshot_id != snap_id)]
+            dedup_history = [new_entry, *intact_old_history]
             kept_history, pruned_entries = self._apply_retention(
                 dedup_history,
                 latest_id=snap_id,
                 now_dt=now_dt,
             )
-            kept_ids = {e.snapshot_id for e in kept_history}
-            prev_valid = old_latest if (old_latest and old_latest != snap_id and old_latest in kept_ids) else None
+            prev_valid = kept_history[1].snapshot_id if len(kept_history) > 1 else None
 
             outcome: RefreshOutcome = "succeeded" if validated_model.completeness == "full" else "partial_saved"
             attempt_errors: list[SafeDiagnostic] = []
@@ -450,6 +478,7 @@ class SnapshotStore:
                             break
                     if len(attempt_errors) >= 32:
                         break
+            attempt_errors = _append_corruption_diagnostics(attempt_errors, corrupted_old_ids)
             new_index = SnapshotStoreIndex(
                 schema_version="0.2.0",
                 latest_valid_snapshot_id=snap_id,
@@ -489,11 +518,49 @@ class SnapshotStore:
         snap_path = self.output_dir / entry.filename
         if not snap_path.is_file():
             return
+        quarantine_path = self.output_dir / f".corrupt_{entry.filename}"
         try:
             _clear_readonly_for_replace_win32(snap_path)
-            os.replace(snap_path, self.output_dir / f".corrupt_{entry.filename}")
+            _clear_readonly_for_replace_win32(quarantine_path)
+            os.replace(snap_path, quarantine_path)
         except OSError:
             return
+
+    def _verify_and_clean_existing_history(
+        self,
+        existing: SnapshotStoreIndex | None,
+        *,
+        exclude_snapshot_id: str | None = None,
+    ) -> tuple[list[SnapshotHistoryEntry], list[str]]:
+        if existing is None or not existing.history:
+            return [], []
+
+        by_id = {e.snapshot_id: e for e in existing.history}
+        ordered_candidates: list[SnapshotHistoryEntry] = []
+        seen_ids: set[str] = set()
+        for preferred_id in (
+            existing.latest_valid_snapshot_id,
+            existing.previous_valid_snapshot_id,
+        ):
+            if preferred_id is not None and preferred_id in by_id and preferred_id not in seen_ids:
+                ordered_candidates.append(by_id[preferred_id])
+                seen_ids.add(preferred_id)
+        for entry in existing.history:
+            if entry.snapshot_id not in seen_ids:
+                ordered_candidates.append(entry)
+                seen_ids.add(entry.snapshot_id)
+
+        intact_history: list[SnapshotHistoryEntry] = []
+        corrupted_ids: list[str] = []
+        for cand in ordered_candidates:
+            if exclude_snapshot_id is not None and cand.snapshot_id == exclude_snapshot_id:
+                continue
+            if self._verify_snapshot_entry_on_disk(cand) is not None:
+                intact_history.append(cand)
+            else:
+                corrupted_ids.append(cand.snapshot_id)
+                self._quarantine_corrupt_snapshot_file(cand)
+        return intact_history, corrupted_ids
 
     def _record_failed_attempt_unlocked(
         self,
@@ -515,49 +582,12 @@ class SnapshotStore:
             ]
 
         existing = self._try_read_existing_index()
-        promoted_entry: SnapshotHistoryEntry | None = None
-        intact_history: list[SnapshotHistoryEntry] = []
-        corrupted_ids: list[str] = []
-        if existing is not None and existing.history:
-            ordered_candidates: list[SnapshotHistoryEntry] = []
-            if existing.latest_valid_snapshot_id is not None:
-                latest_entry = next(
-                    (e for e in existing.history if e.snapshot_id == existing.latest_valid_snapshot_id),
-                    None,
-                )
-                if latest_entry is not None:
-                    ordered_candidates.append(latest_entry)
-            for e in existing.history:
-                if e not in ordered_candidates:
-                    ordered_candidates.append(e)
-            for cand in ordered_candidates:
-                if self._verify_snapshot_entry_on_disk(cand) is not None:
-                    if promoted_entry is None:
-                        promoted_entry = cand
-                    intact_history.append(cand)
-                else:
-                    corrupted_ids.append(cand.snapshot_id)
-                    self._quarantine_corrupt_snapshot_file(cand)
+        intact_history, corrupted_ids = self._verify_and_clean_existing_history(existing)
+        safe_errors = _append_corruption_diagnostics(safe_errors, corrupted_ids)
 
-        if corrupted_ids:
-            corrupt_diag = SafeDiagnostic(
-                code="ERR_SNAPSHOT_CORRUPTED",
-                severity="error",
-                component="profile_composition",
-                logical_target=corrupted_ids[0],
-                summary="Corrupted snapshot payload detected in store history and quarantined during recovery.",
-            )
-            safe_errors = [*safe_errors[:31], corrupt_diag]
-
-        if existing is not None and promoted_entry is not None:
-            if promoted_entry.snapshot_id == existing.latest_valid_snapshot_id:
-                new_latest_id = existing.latest_valid_snapshot_id
-                new_prev_id = existing.previous_valid_snapshot_id
-                new_history = existing.history
-            else:
-                new_latest_id = promoted_entry.snapshot_id
-                new_prev_id = intact_history[1].snapshot_id if len(intact_history) > 1 else None
-                new_history = intact_history
+        if intact_history:
+            new_latest_id = intact_history[0].snapshot_id
+            new_prev_id = intact_history[1].snapshot_id if len(intact_history) > 1 else None
             updated = SnapshotStoreIndex(
                 schema_version="0.2.0",
                 latest_valid_snapshot_id=new_latest_id,
@@ -572,7 +602,7 @@ class SnapshotStore:
                     max_snapshots=self.config.max_snapshots,
                     max_age_days=self.config.max_age_days,
                 ),
-                history=new_history,
+                history=intact_history,
             )
         else:
             updated = SnapshotStoreIndex(
