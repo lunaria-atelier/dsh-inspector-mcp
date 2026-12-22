@@ -442,97 +442,6 @@ def _apply_property_names(def_name: str, schema: dict[str, Any]) -> None:
             }
 
 
-def _restore_frozen_required_for_defaults(
-    def_name: str,
-    schema: dict[str, Any],
-    helper_defs_ctx: dict[str, dict[str, Any]],
-) -> None:
-    """Draft 2020-12 marks fields with defaults as `required` in frozen config schemas."""
-    props = schema.get("properties")
-    if not isinstance(props, dict):
-        return
-    if def_name == "CollectorProfileConfig":
-        for sub, keys in (
-            (
-                "collection_policy",
-                [
-                    "enable_git_probe",
-                    "enable_process_probe",
-                    "enable_log_digest_scan",
-                    "process_service_targets",
-                    "pid_file_globs",
-                    "max_file_bytes",
-                    "max_files_scanned",
-                    "max_scan_depth",
-                    "max_total_bytes",
-                    "max_duration_seconds",
-                ],
-            ),
-            (
-                "diagnostics_policy",
-                [
-                    "allow_readme_excerpts",
-                    "allow_prompt_summaries",
-                    "allow_structured_error_categories",
-                    "forbid_dsh_home_content_reads",
-                ],
-            ),
-            (
-                "snapshot_store",
-                [
-                    "output_dir",
-                    "ttl_seconds",
-                    "max_snapshots",
-                    "max_age_days",
-                    "file_mode_octal",
-                ],
-            ),
-        ):
-            if isinstance(props.get(sub), dict):
-                target = props[sub]
-                if "$ref" in target and target["$ref"].startswith("#/$defs/"):
-                    ref_name = target["$ref"][len("#/$defs/") :]
-                    if ref_name in helper_defs_ctx:
-                        helper_defs_ctx[ref_name]["required"] = keys
-                else:
-                    target["required"] = keys
-    elif def_name == "McpServerConfig":
-        schema["required"] = [
-            "schema_version",
-            "config_kind",
-            "mode",
-            "allow_live_mode",
-            "host",
-            "port",
-            "auth",
-            "snapshot_reader",
-        ]
-        if isinstance(props.get("auth"), dict):
-            target = props["auth"]
-            if "$ref" in target and target["$ref"].startswith("#/$defs/"):
-                ref_name = target["$ref"][len("#/$defs/") :]
-                if ref_name in helper_defs_ctx:
-                    helper_defs_ctx[ref_name]["required"] = ["api_key_env", "min_key_length", "fail_closed"]
-            else:
-                target["required"] = ["api_key_env", "min_key_length", "fail_closed"]
-        if isinstance(props.get("snapshot_reader"), dict):
-            target = props["snapshot_reader"]
-            if "$ref" in target and target["$ref"].startswith("#/$defs/"):
-                ref_name = target["$ref"][len("#/$defs/") :]
-                if ref_name in helper_defs_ctx:
-                    helper_defs_ctx[ref_name]["required"] = [
-                        "snapshot_dir",
-                        "max_response_chars",
-                        "reject_corrupted",
-                    ]
-            else:
-                target["required"] = [
-                    "snapshot_dir",
-                    "max_response_chars",
-                    "reject_corrupted",
-                ]
-
-
 def _strip_titles_recursive(node: Any) -> Any:
     """Drop Pydantic auto-generated `title` keys ONLY in schema metadata positions (not inside `properties`)."""
     if isinstance(node, list):
@@ -738,7 +647,6 @@ def _export_document(
             _inject_conditional_all_of(name, schema)
             _apply_unique_items(name, schema)
         _apply_property_names(name, schema)
-        _restore_frozen_required_for_defaults(name, schema, helper_defs)
         schema.pop("title", None)
         defs[name] = schema
 
@@ -753,7 +661,6 @@ def _export_document(
                     _inject_conditional_all_of(hname, hschema)
                     _apply_unique_items(hname, hschema)
                     _apply_property_names(hname, hschema)
-                    _restore_frozen_required_for_defaults(hname, hschema, helper_defs)
                     break
             hschema.pop("title", None)
             defs[hname] = hschema
@@ -767,8 +674,6 @@ def _export_document(
         _fix_mcp_tools_exported_quirks(rewritten_defs)
     elif filename == "response-envelope.schema.json":
         _fix_envelope_exported_quirks(rewritten_defs)
-    elif filename == "profile-and-config.schema.json":
-        _fix_config_exported_quirks(rewritten_defs)
 
     doc: dict[str, Any] = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -780,56 +685,6 @@ def _export_document(
         doc.update(root_schema)
     doc["$defs"] = rewritten_defs
     return doc
-
-
-def _fix_config_exported_quirks(defs: dict[str, dict[str, Any]]) -> None:
-    if "CollectorProfileConfig" in defs:
-        for ref_name, keys in (
-            (
-                "CollectionPolicyConfig",
-                [
-                    "enable_git_probe",
-                    "enable_process_probe",
-                    "enable_log_digest_scan",
-                    "process_service_targets",
-                    "pid_file_globs",
-                    "max_file_bytes",
-                    "max_files_scanned",
-                    "max_scan_depth",
-                    "max_total_bytes",
-                    "max_duration_seconds",
-                ],
-            ),
-            (
-                "DiagnosticsPolicyConfig",
-                [
-                    "allow_readme_excerpts",
-                    "allow_prompt_summaries",
-                    "allow_structured_error_categories",
-                    "forbid_dsh_home_content_reads",
-                ],
-            ),
-            (
-                "SnapshotStoreConfig",
-                [
-                    "output_dir",
-                    "ttl_seconds",
-                    "max_snapshots",
-                    "max_age_days",
-                    "file_mode_octal",
-                ],
-            ),
-        ):
-            if ref_name in defs:
-                defs[ref_name]["required"] = keys
-    if "ServerAuthConfig" in defs:
-        defs["ServerAuthConfig"]["required"] = ["api_key_env", "min_key_length", "fail_closed"]
-    if "SnapshotReaderConfig" in defs:
-        defs["SnapshotReaderConfig"]["required"] = [
-            "snapshot_dir",
-            "max_response_chars",
-            "reject_corrupted",
-        ]
 
 
 def _fix_snapshot_exported_quirks(defs: dict[str, dict[str, Any]]) -> None:

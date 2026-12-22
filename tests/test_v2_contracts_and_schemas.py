@@ -247,6 +247,12 @@ def test_strict_type_non_coercion_and_non_nullable_optionals() -> None:
             }
         )
 
+    # Response subclass `tool` field MUST remain required (matching ResponseEnvelopeBase).
+    topo_ex = json.loads((EXAMPLES_DIR / "03b-stale-topology-response.json").read_text(encoding="utf-8"))
+    del topo_ex["tool"]
+    with pytest.raises(ValidationError):
+        GetDshTopologyResponse.model_validate(topo_ex)
+
 
 def test_cross_field_invariants_and_dsh_home_allowlist() -> None:
     # $DSH_HOME structural allowlist allows ONLY the 5 profile files.

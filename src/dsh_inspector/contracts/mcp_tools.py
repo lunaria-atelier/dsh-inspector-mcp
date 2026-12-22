@@ -141,7 +141,7 @@ class GetDshTopologyData(ContractModel):
 
 
 class GetDshTopologyResponse(ResponseEnvelopeBase):
-    tool: Literal["get_dsh_topology"] = "get_dsh_topology"
+    tool: Literal["get_dsh_topology"]
     data: GetDshTopologyData | None
 
 
@@ -189,7 +189,7 @@ class GetSanitizedConfigData(ContractModel):
 
 
 class GetSanitizedConfigResponse(ResponseEnvelopeBase):
-    tool: Literal["get_sanitized_config"] = "get_sanitized_config"
+    tool: Literal["get_sanitized_config"]
     data: GetSanitizedConfigData | None
 
 
@@ -214,7 +214,7 @@ class GetPromptPipelineData(ContractModel):
 
 
 class GetPromptPipelineResponse(ResponseEnvelopeBase):
-    tool: Literal["get_prompt_pipeline"] = "get_prompt_pipeline"
+    tool: Literal["get_prompt_pipeline"]
     data: GetPromptPipelineData | None
 
 
@@ -235,7 +235,7 @@ class GetRuntimeHealthData(ContractModel):
 
 
 class GetRuntimeHealthResponse(ResponseEnvelopeBase):
-    tool: Literal["get_runtime_health"] = "get_runtime_health"
+    tool: Literal["get_runtime_health"]
     data: GetRuntimeHealthData | None
 
 
@@ -260,7 +260,7 @@ class GetPluginSummaryData(ContractModel):
 
 
 class GetPluginSummaryResponse(ResponseEnvelopeBase):
-    tool: Literal["get_plugin_summary"] = "get_plugin_summary"
+    tool: Literal["get_plugin_summary"]
     data: GetPluginSummaryData | None
 
 
@@ -289,7 +289,7 @@ class ListSnapshotsData(ContractModel):
 
 
 class ListSnapshotsResponse(ResponseEnvelopeBase):
-    tool: Literal["list_snapshots"] = "list_snapshots"
+    tool: Literal["list_snapshots"]
     data: ListSnapshotsData | None
 
 
@@ -311,7 +311,7 @@ class CompareSnapshotsInput(ContractModel):
 
 
 class CompareSnapshotsResponse(ResponseEnvelopeBase):
-    tool: Literal["compare_snapshots"] = "compare_snapshots"
+    tool: Literal["compare_snapshots"]
     data: SnapshotDiff | None
 
 

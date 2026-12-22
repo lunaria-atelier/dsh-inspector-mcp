@@ -22,6 +22,7 @@ from dsh_inspector.contracts._base import (
     _POSIX_HOME_PREFIX,
     _POSIX_USERS_PREFIX,
     ContractModel,
+    make_regex_validator,
 )
 from dsh_inspector.contracts.common import (
     HEX_PREFIX_12_PATTERN,
@@ -53,6 +54,20 @@ from dsh_inspector.sanitizer import is_high_entropy_secret
 T = TypeVar("T")
 
 STORE_INDEX_CURSOR_SCOPE = "store_index"
+_MAX_PLAIN_DATA_DEPTH = 64
+
+CURSOR_SCOPE_PATTERN = (
+    r"^(?:summary|bundles|core|all|(?:row|preset|bundle):[A-Za-z0-9@._:/-]+|[a-z0-9][a-z0-9-]*)$"
+)
+CURSOR_SCOPE_FORBID_PATTERN = r"\.\.|//|\\"
+CursorScopeStr = Annotated[
+    StrictStr,
+    Field(min_length=1, max_length=256),
+    make_regex_validator(
+        CURSOR_SCOPE_PATTERN,
+        forbid=((CURSOR_SCOPE_FORBID_PATTERN, 0, "Cursor scope contains forbidden path sequence."),),
+    ),
+]
 
 _SNAPSHOT_ID_RE = re.compile(SNAPSHOT_ID_PATTERN)
 _SHA256_DIGEST_RE = re.compile(SHA256_DIGEST_PATTERN)
@@ -77,7 +92,7 @@ _POSIX_ABS_ROOTS = (
     "/mnt",
 )
 _POSIX_ABS_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9._:-])(?:" + "|".join(re.escape(r) for r in _POSIX_ABS_ROOTS) + r")/[^\s\"'<>]*"
+    r"(?<![A-Za-z0-9._-])(?:" + "|".join(re.escape(r) for r in _POSIX_ABS_ROOTS) + r")/[^\s\"'<>]*"
 )
 _WIN_DRIVE_PATH_RE = re.compile(r"(?:^|[\s\"'=(])[A-Za-z]:[\\/]")
 _UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+\\")
@@ -162,7 +177,27 @@ class CursorToken(ContractModel):
     offset: Annotated[StrictInt, Field(ge=0)]
     snapshot_id: StrictStr
     tool: ToolName | None = None
-    scope: Annotated[StrictStr, Field(max_length=256)] | None = None
+    scope: CursorScopeStr | None = None
+
+
+def _audit_cursor_token(token: CursorToken, path: str) -> list[str]:
+    findings: list[str] = []
+    if token.snapshot_id != STORE_INDEX_CURSOR_SCOPE and _SNAPSHOT_ID_RE.fullmatch(token.snapshot_id) is None:
+        findings.append(f"{path}.snapshot_id: invalid snapshot identifier")
+    if token.scope is not None:
+        _check_string_safety(
+            token.scope,
+            f"{path}.scope",
+            findings,
+            allow_cursor=False,
+            allow_js_tag_mention=False,
+        )
+        # Also reject scopes starting with an absolute path right after "row:/", "preset:/", or "bundle:/".
+        if ":" in token.scope:
+            prefix, target_part = token.scope.split(":", 1)
+            if prefix in {"row", "preset", "bundle"} and target_part.startswith("/"):
+                findings.append(f"{path}.scope: absolute path target not permitted in cursor scope")
+    return findings
 
 
 def encode_pagination_cursor(
@@ -183,6 +218,13 @@ def encode_pagination_cursor(
         payload["tool"] = tool
     if scope is not None:
         payload["scope"] = scope
+
+    try:
+        token = CursorToken.model_validate(payload)
+    except ValidationError:
+        raise InvalidCursorError("Cursor payload failed contract validation.") from None
+    if _audit_cursor_token(token, "cursor"):
+        raise InvalidCursorError("Cursor scope failed security policy audit.")
 
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -219,8 +261,8 @@ def decode_pagination_cursor(
     except ValidationError:
         raise InvalidCursorError() from None
 
-    if token.snapshot_id != STORE_INDEX_CURSOR_SCOPE and _SNAPSHOT_ID_RE.fullmatch(token.snapshot_id) is None:
-        raise InvalidCursorError()
+    if _audit_cursor_token(token, "cursor"):
+        raise InvalidCursorError("Cursor payload failed security policy audit.")
     if expected_snapshot_id is not None and token.snapshot_id != expected_snapshot_id:
         raise InvalidCursorError("Pagination cursor belongs to a different snapshot.")
     if expected_tool is not None and token.tool is not None and token.tool != expected_tool:
@@ -278,13 +320,40 @@ def paginate_sequence(
     return page_items, meta, omitted_after
 
 
-def _to_plain_data(obj: Any) -> Any:
+def _to_plain_data(
+    obj: Any,
+    *,
+    _active_ids: frozenset[int] = frozenset(),
+    _depth: int = 0,
+) -> Any:
+    if _depth > _MAX_PLAIN_DATA_DEPTH:
+        raise OutputGuardError(
+            "ERR_OUTPUT_GUARD_REJECTED",
+            "Payload nesting exceeded maximum safe depth.",
+        )
     if isinstance(obj, ContractModel):
         return obj.model_dump(by_alias=True)
     if isinstance(obj, Mapping):
-        return {str(k): _to_plain_data(v) for k, v in obj.items()}
+        obj_id = id(obj)
+        if obj_id in _active_ids:
+            raise OutputGuardError(
+                "ERR_OUTPUT_GUARD_REJECTED",
+                "Cyclic reference detected in payload mapping.",
+            )
+        next_ids = _active_ids | {obj_id}
+        return {
+            str(k): _to_plain_data(v, _active_ids=next_ids, _depth=_depth + 1)
+            for k, v in obj.items()
+        }
     if isinstance(obj, list | tuple):
-        return [_to_plain_data(item) for item in obj]
+        obj_id = id(obj)
+        if obj_id in _active_ids:
+            raise OutputGuardError(
+                "ERR_OUTPUT_GUARD_REJECTED",
+                "Cyclic reference detected in payload sequence.",
+            )
+        next_ids = _active_ids | {obj_id}
+        return [_to_plain_data(item, _active_ids=next_ids, _depth=_depth + 1) for item in obj]
     return obj
 
 
@@ -312,11 +381,15 @@ def _check_string_safety(
 ) -> None:
     if allow_cursor:
         try:
-            decode_pagination_cursor(value)
-            return
+            token = decode_pagination_cursor(value)
         except InvalidCursorError:
-            findings.append(f"{path}: invalid pagination cursor")
+            findings.append(f"{path}: invalid or unsafe pagination cursor")
             return
+        token_findings = _audit_cursor_token(token, f"{path}<decoded>")
+        findings.extend(token_findings)
+        if not token_findings:
+            _walk_safety(token.model_dump(exclude_none=True), f"{path}<decoded>", findings)
+        return
 
     if _SHA256_DIGEST_RE.fullmatch(value) or _HEX_PREFIX_12_RE.fullmatch(value) or _SNAPSHOT_ID_RE.fullmatch(value):
         return
@@ -382,7 +455,7 @@ def _walk_safety(node: Any, path: str, findings: list[str], *, in_processes: boo
             key_str = str(key)
             if is_process_ctx and key_str in _FORBIDDEN_PROCESS_KEYS:
                 findings.append(f"{path}.{key_str}: forbidden process field")
-            if key_str == "next_cursor" and isinstance(val, str):
+            if key_str == "next_cursor" and path in {"$", "$.pagination"} and isinstance(val, str):
                 _check_string_safety(val, f"{path}.{key_str}", findings, allow_cursor=True)
                 continue
             # Also audit string keys themselves for secrets/paths/!!js.
@@ -531,14 +604,21 @@ class OutputGuard:
         snapshot: ArchitectureSnapshot | Mapping[str, Any],
     ) -> tuple[ArchitectureSnapshot, str]:
         """Validate an ArchitectureSnapshot before atomic persistence (fail closed)."""
-        plain = _to_plain_data(snapshot)
         try:
+            plain = _to_plain_data(snapshot)
             model = ArchitectureSnapshot.model_validate(plain)
+        except OutputGuardError:
+            raise
         except ValidationError as exc:
             raise OutputGuardError(
                 "ERR_OUTPUT_GUARD_REJECTED",
                 "Snapshot failed contract schema validation before persistence.",
                 findings=tuple(str(e.get("loc", ())) for e in exc.errors()[:8]),
+            ) from None
+        except Exception:
+            raise OutputGuardError(
+                "ERR_OUTPUT_GUARD_REJECTED",
+                "Snapshot failed safe conversion before persistence.",
             ) from None
 
         findings = audit_payload_safety(model)
@@ -570,7 +650,7 @@ class OutputGuard:
                 details_model = StructuredErrorDetails.model_validate(_to_plain_data(details))
                 if not audit_payload_safety(details_model):
                     safe_details = details_model.model_dump(by_alias=True)
-            except ValidationError:
+            except Exception:
                 safe_details = {}
 
         safe_snapshot: dict[str, Any] | None = None
@@ -579,16 +659,20 @@ class OutputGuard:
                 snap_model = SnapshotEnvelopeMeta.model_validate(_to_plain_data(snapshot))
                 if not audit_payload_safety(snap_model):
                     safe_snapshot = snap_model.model_dump(by_alias=True)
-            except ValidationError:
+            except Exception:
                 safe_snapshot = None
 
         safe_warnings: list[dict[str, Any]] = []
-        for w in warnings[:32]:
+        try:
+            warn_iter = list(warnings[:32])
+        except Exception:
+            warn_iter = []
+        for w in warn_iter:
             try:
                 w_model = SafeDiagnostic.model_validate(_to_plain_data(w))
                 if not audit_payload_safety(w_model):
                     safe_warnings.append(w_model.model_dump(by_alias=True))
-            except ValidationError:
+            except Exception:
                 continue
 
         error_model = StructuredError(
@@ -655,6 +739,47 @@ class OutputGuard:
         cursor_context: tuple[str, str | None] | None = None,
     ) -> GuardedResponse:
         """Validate, audit, apply whole-item budget truncation, and emit exact GuardedResponse."""
+        try:
+            return self._build_tool_response_inner(
+                tool,
+                data,
+                snapshot=snapshot,
+                pagination=pagination,
+                warnings=warnings,
+                cursor_context=cursor_context,
+            )
+        except InvalidCursorError as exc:
+            return self.build_error_response(
+                tool,
+                "ERR_INVALID_CURSOR",
+                exc.summary,
+                snapshot=snapshot,
+            )
+        except OutputGuardError as exc:
+            return self.build_error_response(
+                tool,
+                exc.code,
+                exc.summary,
+                snapshot=snapshot,
+            )
+        except Exception:
+            return self.build_error_response(
+                tool,
+                "ERR_OUTPUT_GUARD_REJECTED",
+                SAFE_ERROR_MESSAGES["ERR_OUTPUT_GUARD_REJECTED"],
+                snapshot=snapshot,
+            )
+
+    def _build_tool_response_inner(
+        self,
+        tool: ToolName,
+        data: ContractModel | Mapping[str, Any],
+        *,
+        snapshot: SnapshotEnvelopeMeta | Mapping[str, Any] | None = None,
+        pagination: PaginationMeta | Mapping[str, Any] | None = None,
+        warnings: Sequence[SafeDiagnostic | Mapping[str, Any]] = (),
+        cursor_context: tuple[str, str | None] | None = None,
+    ) -> GuardedResponse:
         data_model_cls = TOOL_DATA_MODELS[tool]
         response_cls = TOOL_RESPONSE_MODELS[tool]
 
@@ -934,6 +1059,14 @@ class OutputGuard:
         """Execute a tool handler under fail-closed exception and output guarding."""
         try:
             data = handler()
+            return self.build_tool_response(
+                tool,
+                data,
+                snapshot=snapshot,
+                pagination=pagination,
+                warnings=warnings,
+                cursor_context=cursor_context,
+            )
         except InvalidCursorError as exc:
             return self.build_error_response(tool, "ERR_INVALID_CURSOR", exc.summary, snapshot=snapshot)
         except OutputGuardError as exc:
@@ -953,15 +1086,6 @@ class OutputGuard:
                 SAFE_ERROR_MESSAGES["ERR_OUTPUT_GUARD_REJECTED"],
                 snapshot=snapshot,
             )
-
-        return self.build_tool_response(
-            tool,
-            data,
-            snapshot=snapshot,
-            pagination=pagination,
-            warnings=warnings,
-            cursor_context=cursor_context,
-        )
 
 
 __all__ = [

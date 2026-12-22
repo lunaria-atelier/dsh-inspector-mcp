@@ -18,7 +18,9 @@ from dsh_inspector.contracts.config_models import (
 
 PromptMode = Literal["metadata", "summary"]
 VALID_PROMPT_MODES: tuple[PromptMode, ...] = ("metadata", "summary")
+MIN_MAX_RESPONSE_CHARS = 500
 DEFAULT_MAX_RESPONSE_CHARS = 12_000
+MAX_MAX_RESPONSE_CHARS = 24_000
 
 
 class ConfigError(ValueError):
@@ -112,6 +114,17 @@ class InspectorConfig:
     api_key: str | None = None
     max_response_chars: int = DEFAULT_MAX_RESPONSE_CHARS
     _prompt_mode_locked: bool = False
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.max_response_chars, bool)
+            or not isinstance(self.max_response_chars, int)
+            or not (MIN_MAX_RESPONSE_CHARS <= self.max_response_chars <= MAX_MAX_RESPONSE_CHARS)
+        ):
+            raise ConfigError(
+                f"INSPECTOR_MAX_RESPONSE_CHARS must be between "
+                f"{MIN_MAX_RESPONSE_CHARS} and {MAX_MAX_RESPONSE_CHARS}."
+            )
 
     @property
     def effective_data_dir(self) -> Path:
@@ -219,8 +232,11 @@ class InspectorConfig:
                 raise ConfigError(
                     f"Invalid INSPECTOR_MAX_RESPONSE_CHARS={max_chars_raw!r}."
                 ) from exc
-            if max_response_chars < 500:
-                raise ConfigError("INSPECTOR_MAX_RESPONSE_CHARS must be >= 500.")
+            if not (MIN_MAX_RESPONSE_CHARS <= max_response_chars <= MAX_MAX_RESPONSE_CHARS):
+                raise ConfigError(
+                    f"INSPECTOR_MAX_RESPONSE_CHARS must be between "
+                    f"{MIN_MAX_RESPONSE_CHARS} and {MAX_MAX_RESPONSE_CHARS}."
+                )
         else:
             max_response_chars = DEFAULT_MAX_RESPONSE_CHARS
 

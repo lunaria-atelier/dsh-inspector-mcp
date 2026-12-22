@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import re
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
@@ -437,6 +440,139 @@ def test_validate_snapshot_for_persist_accepts_valid_and_rejects_mutated() -> No
     )
     with pytest.raises(OutputGuardError):
         guard.validate_snapshot_for_persist(bad_snap2)
+
+
+def test_cursor_scope_validation_and_decoded_base64_safety_audit() -> None:
+    # 1. encode_pagination_cursor rejects unsafe scope values.
+    for unsafe_scope in (
+        "sk-fictionalSecretToken1234567890",
+        "row:sk-fictionalSecretToken1234567890",
+        "bundle:/srv/fictional_secret/.env",
+        "row:aB9kL2mN8pQ4rS7tU1vW5xY3zC6dE0fG8hJ2",
+        "row:foo/../bar",
+    ):
+        with pytest.raises(InvalidCursorError):
+            encode_pagination_cursor(2, SNAP_ID, tool="get_sanitized_config", scope=unsafe_scope)
+
+    # 2. Hand-crafted base64url cursors hiding secrets or extra fields MUST fail safety audit.
+    def _craft_cursor(payload: dict[str, Any]) -> str:
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    crafted_cases = (
+        ("raw_secret_scope", {"offset": 2, "snapshot_id": SNAP_ID, "scope": "sk-fictionalSecretToken1234567890"}),
+        ("row_secret_scope", {"offset": 2, "snapshot_id": SNAP_ID, "scope": "row:sk-fictionalSecretToken1234567890"}),
+        ("path_scope", {"offset": 2, "snapshot_id": SNAP_ID, "scope": "bundle:/srv/fictional_secret/.env"}),
+        ("extra_field", {"offset": 2, "snapshot_id": SNAP_ID, "extra": "sk-fictionalSecretToken1234567890"}),
+    )
+    guard = OutputGuard(max_chars=12_000)
+    for label, payload in crafted_cases:
+        crafted = _craft_cursor(payload)
+        assert audit_payload_safety({"pagination": {"next_cursor": crafted}}), f"missed {label}"
+        with pytest.raises(InvalidCursorError):
+            decode_pagination_cursor(crafted, expected_snapshot_id=SNAP_ID)
+
+        res = guard.build_tool_response(
+            "get_sanitized_config",
+            {"scope_resolved": "all", "layer_stack": [], "rows": [], "presets_policy": []},
+            snapshot=_sample_snapshot_meta(),
+            pagination={
+                "page_size": 20,
+                "returned_count": 0,
+                "total_count": 5,
+                "has_more": True,
+                "next_cursor": crafted,
+                "sort_order": "canonical_row_path_asc",
+            },
+        )
+        assert res.ok is False, f"OutputGuard unexpectedly accepted crafted cursor {label}"
+        assert res.envelope.error is not None
+        assert res.envelope.error.code == "ERR_SECURITY_POLICY_BLOCKED"
+        assert crafted not in res.compact_json
+        assert "sk-fictionalSecretToken1234567890" not in res.compact_json
+        assert "/srv/fictional_secret/.env" not in res.compact_json
+
+
+def test_guard_tool_call_and_build_tool_response_fail_closed_on_cyclic_yaml_and_bad_mappings() -> None:
+    guard = OutputGuard(max_chars=12_000)
+
+    # 1. Cyclic YAML anchor mapping must NOT escape as RecursionError.
+    cyclic_yaml = yaml.safe_load("a: &loop\n  self: *loop\n")
+    cyclic_list: list[Any] = []
+    cyclic_list.append(cyclic_list)
+    deep_dict: dict[str, Any] = {}
+    cur = deep_dict
+    for _ in range(70):
+        nxt: dict[str, Any] = {}
+        cur["child"] = nxt
+        cur = nxt
+
+    class _ExplodingMapping(Mapping[str, Any]):
+        def __getitem__(self, key: str) -> Any:
+            raise RuntimeError("PermissionError: /srv/secret/.env")
+
+        def __iter__(self) -> Iterator[str]:
+            raise RuntimeError("PermissionError: /srv/secret/.env")
+
+        def __len__(self) -> int:
+            return 1
+
+    for bad_payload in (cyclic_yaml, {"rows": cyclic_list}, deep_dict, _ExplodingMapping()):
+        res_direct = guard.build_tool_response(
+            "get_sanitized_config",
+            bad_payload,
+            snapshot=_sample_snapshot_meta(),
+        )
+        assert res_direct.ok is False
+        assert res_direct.envelope.error is not None
+        assert res_direct.envelope.error.code == "ERR_OUTPUT_GUARD_REJECTED"
+        assert len(res_direct.compact_json) <= 12_000
+        assert "/srv/secret/.env" not in res_direct.compact_json
+        assert "PermissionError" not in res_direct.compact_json
+
+        res_wrapped = guard.guard_tool_call(
+            "get_sanitized_config",
+            lambda p=bad_payload: p,
+            snapshot=_sample_snapshot_meta(),
+        )
+        assert res_wrapped.ok is False
+        assert res_wrapped.envelope.error is not None
+        assert res_wrapped.envelope.error.code == "ERR_OUTPUT_GUARD_REJECTED"
+        assert len(res_wrapped.compact_json) <= 12_000
+        assert "/srv/secret/.env" not in res_wrapped.compact_json
+
+    # 2. Cyclic snapshot metadata must also fail closed without raising.
+    cyclic_snap: dict[str, Any] = {"self": None}
+    cyclic_snap["self"] = cyclic_snap
+    res_bad_snap = guard.build_tool_response(
+        "get_sanitized_config",
+        {"scope_resolved": "summary", "layer_stack": [], "rows": [], "presets_policy": []},
+        snapshot=cyclic_snap,
+    )
+    assert res_bad_snap.ok is False
+    assert res_bad_snap.envelope.error is not None
+    assert res_bad_snap.envelope.error.code == "ERR_OUTPUT_GUARD_REJECTED"
+    assert res_bad_snap.envelope.snapshot is None
+
+    # 3. validate_snapshot_for_persist raises OutputGuardError rather than RecursionError.
+    with pytest.raises(OutputGuardError) as exc_info:
+        guard.validate_snapshot_for_persist(cyclic_yaml)
+    assert exc_info.value.code == "ERR_OUTPUT_GUARD_REJECTED"
+
+    # 4. Shared non-cyclic YAML anchor (DAG) MUST NOT be rejected as a cycle.
+    shared_dag = yaml.safe_load("base: &b\n  format: mermaid\n  max_tokens: 1024\na: *b\n")
+    assert audit_payload_safety(shared_dag) == []
+    res_dag = guard.build_tool_response(
+        "get_sanitized_config",
+        {
+            "scope_resolved": "summary",
+            "layer_stack": [],
+            "rows": [_sample_config_row(0, format_val=shared_dag["a"]["format"])],
+            "presets_policy": [],
+        },
+        snapshot=_sample_snapshot_meta(),
+    )
+    assert res_dag.ok is True
 
 
 def test_no_workstation_path_or_username_leakage_in_new_files() -> None:

@@ -2,20 +2,35 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
+from jsonschema import Draft202012Validator
+from pydantic import ValidationError
+from referencing import Registry, Resource
 
 from dsh_inspector.config import (
     ConfigError,
+    InspectorConfig,
     LegacyConfigMigrationError,
     load_collector_profile_config,
     load_mcp_server_config,
     resolve_server_api_key,
 )
-from dsh_inspector.contracts.schema_export import default_frozen_proposal_dir
+from dsh_inspector.contracts import (
+    SCHEMA_BASE_URI,
+    CollectorProfileConfig,
+    McpServerConfig,
+)
+from dsh_inspector.contracts.schema_export import (
+    SCHEMA_FILENAMES,
+    default_frozen_proposal_dir,
+    export_all_schemas,
+)
 
 EXAMPLES_DIR = default_frozen_proposal_dir() / "examples"
 NEGATIVE_DIR = EXAMPLES_DIR / "negative"
@@ -112,3 +127,106 @@ def test_resolve_server_api_key_enforces_min_length_fail_closed() -> None:
         resolve_server_api_key(srv_cfg, environ={"INSPECTOR_API_KEY": "short-key-123"})
     token = "k" * 24
     assert resolve_server_api_key(srv_cfg, environ={"INSPECTOR_API_KEY": token}) == token
+
+
+def test_missing_required_default_fields_rejected_three_way(tmp_path: Path) -> None:
+    proposal_dir = default_frozen_proposal_dir()
+    frozen_docs = {
+        fn: json.loads((proposal_dir / "schemas" / fn).read_text(encoding="utf-8"))
+        for fn in SCHEMA_FILENAMES
+    }
+    exported_docs = export_all_schemas()
+
+    def _reg(docs: dict[str, dict[str, Any]]) -> Registry[Any]:
+        reg: Registry[Any] = Registry(retrieve=lambda uri: (_ for _ in ()).throw(RuntimeError(uri)))
+        for doc in docs.values():
+            reg = reg.with_resource(doc["$id"], Resource.from_contents(doc))
+        return reg
+
+    frozen_reg = _reg(frozen_docs)
+    exported_reg = _reg(exported_docs)
+
+    def _delete_path(obj: dict[str, Any], field_path: tuple[str, ...]) -> None:
+        cur: dict[str, Any] = obj
+        for seg in field_path[:-1]:
+            cur = cur[seg]
+        del cur[field_path[-1]]
+
+    server_base = json.loads((EXAMPLES_DIR / "08b-valid-server-config.json").read_text(encoding="utf-8"))
+    server_fields: tuple[tuple[str, ...], ...] = (
+        ("mode",),
+        ("allow_live_mode",),
+        ("host",),
+        ("port",),
+        ("auth", "min_key_length"),
+        ("snapshot_reader", "max_response_chars"),
+    )
+    server_wrapper = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": f"{SCHEMA_BASE_URI}/profile-and-config.schema.json#/$defs/McpServerConfig",
+    }
+    for fpath in server_fields:
+        mutated = copy.deepcopy(server_base)
+        _delete_path(mutated, fpath)
+        assert list(Draft202012Validator(server_wrapper, registry=frozen_reg).iter_errors(mutated)), fpath
+        assert list(Draft202012Validator(server_wrapper, registry=exported_reg).iter_errors(mutated)), fpath
+        with pytest.raises(ValidationError):
+            McpServerConfig.model_validate(mutated)
+        cfg_file = tmp_path / f"srv_missing_{'_'.join(fpath)}.json"
+        cfg_file.write_text(json.dumps(mutated), encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_mcp_server_config(cfg_file)
+
+    collector_base = json.loads((EXAMPLES_DIR / "08a-valid-collector-config.json").read_text(encoding="utf-8"))
+    collector_fields: tuple[tuple[str, ...], ...] = (
+        ("collection_policy", "enable_git_probe"),
+        ("collection_policy", "enable_process_probe"),
+        ("collection_policy", "enable_log_digest_scan"),
+        ("collection_policy", "max_file_bytes"),
+        ("collection_policy", "max_files_scanned"),
+        ("collection_policy", "max_scan_depth"),
+        ("collection_policy", "max_total_bytes"),
+        ("collection_policy", "max_duration_seconds"),
+        ("diagnostics_policy", "allow_readme_excerpts"),
+        ("diagnostics_policy", "allow_prompt_summaries"),
+        ("diagnostics_policy", "allow_structured_error_categories"),
+        ("snapshot_store", "ttl_seconds"),
+        ("snapshot_store", "max_snapshots"),
+        ("snapshot_store", "max_age_days"),
+        ("snapshot_store", "file_mode_octal"),
+    )
+    collector_wrapper = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": f"{SCHEMA_BASE_URI}/profile-and-config.schema.json#/$defs/CollectorProfileConfig",
+    }
+    for fpath in collector_fields:
+        mutated = copy.deepcopy(collector_base)
+        _delete_path(mutated, fpath)
+        assert list(Draft202012Validator(collector_wrapper, registry=frozen_reg).iter_errors(mutated)), fpath
+        assert list(Draft202012Validator(collector_wrapper, registry=exported_reg).iter_errors(mutated)), fpath
+        with pytest.raises(ValidationError):
+            CollectorProfileConfig.model_validate(mutated)
+        cfg_file = tmp_path / f"col_missing_{'_'.join(fpath)}.json"
+        cfg_file.write_text(json.dumps(mutated), encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_collector_profile_config(cfg_file)
+
+
+def test_inspector_config_max_response_chars_upper_and_lower_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for invalid in ("499", "24001", "50000"):
+        monkeypatch.setenv("INSPECTOR_MAX_RESPONSE_CHARS", invalid)
+        with pytest.raises(ConfigError, match="500 and 24000"):
+            InspectorConfig.from_env()
+
+    for valid in ("500", "24000"):
+        monkeypatch.setenv("INSPECTOR_MAX_RESPONSE_CHARS", valid)
+        cfg = InspectorConfig.from_env()
+        assert cfg.max_response_chars == int(valid)
+
+    with pytest.raises(ConfigError, match="500 and 24000"):
+        InspectorConfig(max_response_chars=499)
+    with pytest.raises(ConfigError, match="500 and 24000"):
+        InspectorConfig(max_response_chars=24_001)
+    assert InspectorConfig(max_response_chars=24_000).max_response_chars == 24_000
