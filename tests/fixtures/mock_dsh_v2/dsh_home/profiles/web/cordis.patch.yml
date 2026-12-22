@@ -1,0 +1,28 @@
+- id: fictional-diagram-tools
+  name: "@fictional-org/dsh-diagram-helper/tools"
+  disabled: !!js process.getBuiltinModule('fs')
+  config:
+    max_tokens: 2048
+    format: mermaid
+
+- id: preset-standard/tool-subagent-fork
+  disabled: !!js process.platform === 'win32'
+
+- id: fictional-disabled-row
+  disabled: true
+
+- id: fictional-ctx-check
+  disabled: !!js ctx.get('profileContext')
+
+- id: fictional-path-helper
+  disabled: !!js path.join(import.meta.dirname, 'tools')
+
+- id: fictional-homedir-helper
+  disabled: !!js process.getBuiltinModule('os').homedir() + '/private-note'
+
+- id: fictional-opaque-helper
+  disabled: !!js "const tok = 'sk-inlineJsCanarySecret9876543210'; Boolean(tok)"
+
+- id: nonexistent-row-xyz
+  config:
+    flag: true

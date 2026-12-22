@@ -1,0 +1,21 @@
+- insert:
+    - id: preset-review-fictional
+      name: "@deepseek-ai/dsh-agent-preset"
+      config:
+        id: review-fictional
+        name: "Review (Fictional)"
+        description: "Read-only schema review preset example."
+        order: 10
+        denyGlobalTools:
+          - "fictional_write_*"
+          - shell_write
+        plugins:
+          - id: scoped-filter
+            name: "@local/fictional-review-preset/scoped-filter"
+            config:
+              sections:
+                - name: "fictional:character-card"
+                  data_origin: dsh_home_private_unreadable
+                  source: "$DSH_HOME/character_cards/card_01.json"
+                  order: 100
+                  summary_excerpt: "CANARY_PROMPT_SUMMARY_MUST_BE_NULL"

@@ -1,0 +1,673 @@
+"""Atomic SnapshotStore with mandatory OutputGuard pre-persist gate, LKG, and bounded retention."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import stat
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from dsh_inspector.contracts.common import (
+    SNAPSHOT_ID_PATTERN,
+    SafeDiagnostic,
+)
+from dsh_inspector.contracts.config_models import CollectorProfileConfig, SnapshotStoreConfig
+from dsh_inspector.contracts.envelope import (
+    FreshnessStatus,
+    LastRefreshAttemptSummary,
+    SnapshotEnvelopeMeta,
+)
+from dsh_inspector.contracts.snapshot import (
+    ArchitectureSnapshot,
+    RefreshAttemptRecord,
+    RefreshOutcome,
+    RetentionPolicyInfo,
+    SnapshotHistoryEntry,
+    SnapshotStoreIndex,
+)
+from dsh_inspector.output_guard import OutputGuard, OutputGuardError, audit_payload_safety
+
+INDEX_FILENAME = "index.json"
+_SNAPSHOT_ID_RE = re.compile(SNAPSHOT_ID_PATTERN)
+_O_EXCL_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+
+
+class SnapshotStoreError(RuntimeError):
+    """Raised when SnapshotStore configuration or directory safety checks fail."""
+
+
+@dataclass(frozen=True)
+class PersistResult:
+    """Result of attempting to persist a snapshot or failure state into SnapshotStore."""
+
+    outcome: RefreshOutcome
+    snapshot_id: str | None
+    index: SnapshotStoreIndex
+    pruned_snapshot_ids: tuple[str, ...] = ()
+    error: OutputGuardError | None = None
+
+
+@dataclass(frozen=True)
+class LoadedSnapshotView:
+    """Verified snapshot plus freshness envelope metadata (PR-3 server handoff object)."""
+
+    snapshot: ArchitectureSnapshot
+    meta: SnapshotEnvelopeMeta
+    warnings: tuple[SafeDiagnostic, ...]
+    index: SnapshotStoreIndex
+
+
+def _utc_now(now: datetime | None) -> datetime:
+    if now is None:
+        return datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc)
+
+
+def _format_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_utc(ts: str) -> datetime:
+    body = ts[:-1] if ts.endswith("Z") else ts
+    if "." in body:
+        head, frac = body.split(".", 1)
+        body = f"{head}.{frac[:6]}"
+    return datetime.fromisoformat(f"{body}+00:00")
+
+
+def _paths_overlap(a: Path, b: Path) -> bool:
+    ra = a.resolve(strict=False)
+    rb = b.resolve(strict=False)
+    try:
+        ra.relative_to(rb)
+        return True
+    except ValueError:
+        pass
+    try:
+        rb.relative_to(ra)
+        return True
+    except ValueError:
+        return False
+
+
+def _fsync_dir(directory: Path) -> None:
+    if os.name != "posix":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        dir_fd = os.open(str(directory), flags)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
+def _clear_readonly_for_replace_win32(path: Path) -> None:
+    if os.name != "nt" or not path.exists():
+        return
+    try:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    except OSError:
+        pass
+
+
+def _safe_unlink(path: Path) -> None:
+    _clear_readonly_for_replace_win32(path)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+
+
+def _sha256_digest(raw: bytes) -> str:
+    return f"sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
+def _is_supported_schema_version(ver: Any) -> bool:
+    return isinstance(ver, str) and ver.startswith("0.2.")
+
+
+def _validate_snapshot_id(snapshot_id: str) -> str:
+    if not isinstance(snapshot_id, str) or _SNAPSHOT_ID_RE.fullmatch(snapshot_id) is None:
+        raise OutputGuardError("ERR_INVALID_PARAMETER", "Invalid snapshot identifier format.")
+    return snapshot_id
+
+
+class SnapshotStore:
+    """Atomic, OutputGuard-gated, LKG-preserving snapshot repository."""
+
+    def __init__(
+        self,
+        config: SnapshotStoreConfig,
+        *,
+        output_guard: OutputGuard | None = None,
+        protected_roots: Sequence[Path] = (),
+    ) -> None:
+        self.config = config
+        self.output_dir = Path(config.output_dir).resolve(strict=False)
+        self._file_mode = int(config.file_mode_octal, 8)
+        self._output_guard = output_guard or OutputGuard()
+
+        for root in protected_roots:
+            if _paths_overlap(self.output_dir, root):
+                raise SnapshotStoreError(
+                    "Snapshot output_dir must not overlap protected DSH directories."
+                )
+
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            try:
+                os.chmod(self.output_dir, 0o750)
+            except OSError:
+                pass
+
+    @classmethod
+    def from_collector_config(
+        cls,
+        collector_config: CollectorProfileConfig,
+        *,
+        output_guard: OutputGuard | None = None,
+    ) -> SnapshotStore:
+        """Build a SnapshotStore enforcing separation from all configured DSH target roots."""
+        protected: list[Path] = [
+            Path(collector_config.target.dsh_home_path),
+            Path(collector_config.target.profile_dir_path),
+        ]
+        if collector_config.target.dsh_install_path:
+            protected.append(Path(collector_config.target.dsh_install_path))
+        for ws in collector_config.target.workspace_paths or ():
+            protected.append(Path(ws.path))
+        return cls(
+            collector_config.snapshot_store,
+            output_guard=output_guard,
+            protected_roots=protected,
+        )
+
+    @property
+    def index_path(self) -> Path:
+        return self.output_dir / INDEX_FILENAME
+
+    def cleanup_orphan_temp_files(self) -> int:
+        """Remove leftover .tmp_* files created by interrupted prior writes."""
+        removed = 0
+        for child in self.output_dir.iterdir():
+            if child.is_file() and child.name.startswith(".tmp_"):
+                try:
+                    _safe_unlink(child)
+                    removed += 1
+                except OSError:
+                    continue
+        return removed
+
+    def _atomic_write_bytes(self, target_path: Path, raw_bytes: bytes, tmp_prefix: str) -> None:
+        tmp_name = f".tmp_{tmp_prefix}_{os.getpid()}_{secrets.token_hex(4)}.json"
+        tmp_path = self.output_dir / tmp_name
+        fd = os.open(str(tmp_path), _O_EXCL_FLAGS, 0o600)
+        try:
+            written = 0
+            view = memoryview(raw_bytes)
+            while written < len(raw_bytes):
+                written += os.write(fd, view[written:])
+            os.fsync(fd)
+            if os.name == "posix" and hasattr(os, "fchmod"):
+                os.fchmod(fd, self._file_mode)
+        except Exception:
+            os.close(fd)
+            _safe_unlink(tmp_path)
+            raise
+        os.close(fd)
+
+        try:
+            if os.name != "posix":
+                # On Windows, applying read-only mode to index.json blocks future os.replace calls.
+                if target_path.name == INDEX_FILENAME:
+                    _clear_readonly_for_replace_win32(target_path)
+                    os.chmod(tmp_path, stat.S_IREAD | stat.S_IWRITE)
+                else:
+                    os.chmod(tmp_path, self._file_mode)
+            os.replace(tmp_path, target_path)
+            _fsync_dir(self.output_dir)
+        except Exception:
+            _safe_unlink(tmp_path)
+            raise
+
+    def _write_index_atomic(self, index: SnapshotStoreIndex) -> None:
+        validated = SnapshotStoreIndex.model_validate(index.model_dump(by_alias=True))
+        findings = audit_payload_safety(validated)
+        if findings:
+            raise OutputGuardError(
+                "ERR_SECURITY_POLICY_BLOCKED",
+                "Snapshot store index failed security safety audit.",
+                findings=findings,
+            )
+        compact = json.dumps(validated.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
+        self._atomic_write_bytes(self.index_path, compact.encode("utf-8"), "index")
+
+    def _try_read_existing_index(self) -> SnapshotStoreIndex | None:
+        if not self.index_path.is_file():
+            return None
+        try:
+            raw = json.loads(self.index_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            return None
+        if not isinstance(raw, dict) or not _is_supported_schema_version(raw.get("schema_version")):
+            return None
+        try:
+            idx = SnapshotStoreIndex.model_validate(raw)
+        except ValidationError:
+            return None
+        if audit_payload_safety(idx):
+            return None
+        return idx
+
+    def _verify_snapshot_entry_on_disk(self, entry: SnapshotHistoryEntry) -> ArchitectureSnapshot | None:
+        if entry.filename != f"{entry.snapshot_id}.json":
+            return None
+        snap_path = self.output_dir / entry.filename
+        if not snap_path.is_file():
+            return None
+        try:
+            raw_bytes = snap_path.read_bytes()
+        except OSError:
+            return None
+        if len(raw_bytes) != entry.byte_size or _sha256_digest(raw_bytes) != entry.sha256:
+            return None
+        try:
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            return None
+        if not isinstance(parsed, dict) or not _is_supported_schema_version(parsed.get("schema_version")):
+            return None
+        try:
+            model = ArchitectureSnapshot.model_validate(parsed)
+        except ValidationError:
+            return None
+        if audit_payload_safety(model):
+            return None
+        return model
+
+    def _apply_retention(
+        self,
+        history: list[SnapshotHistoryEntry],
+        *,
+        latest_id: str,
+        now_dt: datetime,
+    ) -> tuple[list[SnapshotHistoryEntry], list[SnapshotHistoryEntry]]:
+        cutoff = now_dt - timedelta(days=self.config.max_age_days)
+        kept: list[SnapshotHistoryEntry] = []
+        pruned: list[SnapshotHistoryEntry] = []
+
+        for entry in history:
+            if entry.snapshot_id == latest_id:
+                kept.append(entry)
+                continue
+            try:
+                entry_dt = _parse_utc(entry.collected_at)
+            except ValueError:
+                pruned.append(entry)
+                continue
+            if entry_dt < cutoff or len(kept) >= self.config.max_snapshots:
+                pruned.append(entry)
+            else:
+                kept.append(entry)
+        return kept, pruned
+
+    def persist_snapshot(
+        self,
+        snapshot: ArchitectureSnapshot | Mapping[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> PersistResult:
+        """Validate via OutputGuard (mandatory gate), write atomically, and prune history."""
+        now_dt = _utc_now(now)
+        try:
+            validated_model, compact_json = self._output_guard.validate_snapshot_for_persist(snapshot)
+        except OutputGuardError as exc:
+            diag = SafeDiagnostic(
+                code=exc.code,
+                severity="error",
+                component="profile_composition",
+                logical_target=None,
+                summary=exc.summary[:240],
+            )
+            idx = self.record_failed_attempt([diag], attempted_at=now_dt)
+            return PersistResult(
+                outcome=idx.last_attempt.outcome,
+                snapshot_id=None,
+                index=idx,
+                error=exc,
+            )
+
+        raw_bytes = compact_json.encode("utf-8")
+        digest = _sha256_digest(raw_bytes)
+        snap_id = validated_model.header.snapshot_id
+        filename = f"{snap_id}.json"
+        snap_path = self.output_dir / filename
+        self._atomic_write_bytes(snap_path, raw_bytes, snap_id)
+
+        old_index = self._try_read_existing_index()
+        old_latest = old_index.latest_valid_snapshot_id if old_index else None
+        old_history = list(old_index.history) if old_index else []
+
+        new_entry = SnapshotHistoryEntry(
+            snapshot_id=snap_id,
+            filename=filename,
+            sha256=digest,
+            collected_at=validated_model.header.collected_at,
+            ttl_seconds=validated_model.header.ttl_seconds,
+            completeness=validated_model.completeness,
+            target_fingerprint=validated_model.header.target_fingerprint,
+            dsh_version=validated_model.environment.installation.dsh_version,
+            byte_size=len(raw_bytes),
+        )
+        dedup_history = [new_entry, *(e for e in old_history if e.snapshot_id != snap_id)]
+        kept_history, pruned_entries = self._apply_retention(
+            dedup_history,
+            latest_id=snap_id,
+            now_dt=now_dt,
+        )
+        kept_ids = {e.snapshot_id for e in kept_history}
+        prev_valid = old_latest if (old_latest and old_latest != snap_id and old_latest in kept_ids) else None
+
+        outcome: RefreshOutcome = "succeeded" if validated_model.completeness == "full" else "partial_saved"
+        new_index = SnapshotStoreIndex(
+            schema_version="0.2.0",
+            latest_valid_snapshot_id=snap_id,
+            previous_valid_snapshot_id=prev_valid,
+            last_attempt=RefreshAttemptRecord(
+                attempted_at=_format_utc(now_dt),
+                outcome=outcome,
+                snapshot_id=snap_id,
+                errors=[],
+            ),
+            retention_policy=RetentionPolicyInfo(
+                max_snapshots=self.config.max_snapshots,
+                max_age_days=self.config.max_age_days,
+            ),
+            history=kept_history,
+        )
+        self._write_index_atomic(new_index)
+
+        pruned_ids: list[str] = []
+        for entry in pruned_entries:
+            if entry.filename == f"{entry.snapshot_id}.json":
+                _safe_unlink(self.output_dir / entry.filename)
+                pruned_ids.append(entry.snapshot_id)
+        if pruned_ids:
+            _fsync_dir(self.output_dir)
+
+        return PersistResult(
+            outcome=outcome,
+            snapshot_id=snap_id,
+            index=new_index,
+            pruned_snapshot_ids=tuple(pruned_ids),
+        )
+
+    def record_failed_attempt(
+        self,
+        errors: Sequence[SafeDiagnostic],
+        *,
+        attempted_at: datetime | None = None,
+    ) -> SnapshotStoreIndex:
+        """Record a failed refresh while preserving LKG when verified intact on disk."""
+        now_dt = _utc_now(attempted_at)
+        safe_errors = list(errors)[:32]
+        if not safe_errors:
+            safe_errors = [
+                SafeDiagnostic(
+                    code="ERR_COMPONENT_COLLECTION_FAILED",
+                    severity="error",
+                    component="profile_composition",
+                    logical_target=None,
+                    summary="Snapshot collection failed without producing a valid snapshot.",
+                )
+            ]
+
+        existing = self._try_read_existing_index()
+        lkg_valid = False
+        if existing is not None and existing.latest_valid_snapshot_id is not None:
+            latest_entry = next(
+                (e for e in existing.history if e.snapshot_id == existing.latest_valid_snapshot_id),
+                None,
+            )
+            if latest_entry is not None and self._verify_snapshot_entry_on_disk(latest_entry) is not None:
+                lkg_valid = True
+
+        if existing is not None and lkg_valid:
+            updated = SnapshotStoreIndex(
+                schema_version="0.2.0",
+                latest_valid_snapshot_id=existing.latest_valid_snapshot_id,
+                previous_valid_snapshot_id=existing.previous_valid_snapshot_id,
+                last_attempt=RefreshAttemptRecord(
+                    attempted_at=_format_utc(now_dt),
+                    outcome="failed_kept_previous",
+                    snapshot_id=None,
+                    errors=safe_errors,
+                ),
+                retention_policy=RetentionPolicyInfo(
+                    max_snapshots=self.config.max_snapshots,
+                    max_age_days=self.config.max_age_days,
+                ),
+                history=existing.history,
+            )
+        else:
+            updated = SnapshotStoreIndex(
+                schema_version="0.2.0",
+                latest_valid_snapshot_id=None,
+                previous_valid_snapshot_id=None,
+                last_attempt=RefreshAttemptRecord(
+                    attempted_at=_format_utc(now_dt),
+                    outcome="failed_no_valid_snapshot",
+                    snapshot_id=None,
+                    errors=safe_errors,
+                ),
+                retention_policy=RetentionPolicyInfo(
+                    max_snapshots=self.config.max_snapshots,
+                    max_age_days=self.config.max_age_days,
+                ),
+                history=[],
+            )
+        self._write_index_atomic(updated)
+        return updated
+
+    def load_index(self) -> SnapshotStoreIndex:
+        """Load and strictly validate SnapshotStoreIndex (fail-closed on corruption/version)."""
+        if not self.index_path.is_file():
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_UNAVAILABLE",
+                "No valid architecture snapshot index exists.",
+            )
+        try:
+            raw = json.loads(self.index_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot index could not be parsed as valid JSON.",
+            ) from None
+        if not isinstance(raw, dict):
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot index root must be an object.",
+            )
+        if not _is_supported_schema_version(raw.get("schema_version")):
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_SCHEMA_UNSUPPORTED",
+                "Snapshot index schema version is unsupported.",
+            )
+        try:
+            idx = SnapshotStoreIndex.model_validate(raw)
+        except ValidationError:
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot index failed contract validation.",
+            ) from None
+        if audit_payload_safety(idx):
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot index failed security safety audit.",
+            )
+        return idx
+
+    def load_snapshot(
+        self,
+        snapshot_id: str | None = None,
+        *,
+        now: datetime | None = None,
+    ) -> LoadedSnapshotView:
+        """Load, integrity-verify, and compute freshness metadata for a snapshot."""
+        now_dt = _utc_now(now)
+        index = self.load_index()
+        target_id = snapshot_id or index.latest_valid_snapshot_id
+        if target_id is None:
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_UNAVAILABLE",
+                "No valid architecture snapshot is currently available.",
+            )
+        _validate_snapshot_id(target_id)
+
+        entry = next((e for e in index.history if e.snapshot_id == target_id), None)
+        if entry is None:
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_NOT_FOUND",
+                "Requested snapshot identifier was not found in the snapshot store.",
+            )
+        if entry.filename != f"{entry.snapshot_id}.json":
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot history filename mismatch detected.",
+            )
+        snap_path = self.output_dir / entry.filename
+        if not snap_path.is_file():
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot payload file is missing from store.",
+            )
+        try:
+            raw_bytes = snap_path.read_bytes()
+        except OSError:
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot payload file could not be read.",
+            ) from None
+
+        if len(raw_bytes) != entry.byte_size or _sha256_digest(raw_bytes) != entry.sha256:
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot integrity digest or byte size mismatch.",
+            )
+
+        try:
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot payload is not valid JSON.",
+            ) from None
+        if not isinstance(parsed, dict):
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot payload root must be an object.",
+            )
+        if not _is_supported_schema_version(parsed.get("schema_version")):
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_SCHEMA_UNSUPPORTED",
+                "Snapshot schema version is unsupported.",
+            )
+
+        try:
+            model = ArchitectureSnapshot.model_validate(parsed)
+        except ValidationError:
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot payload failed contract validation.",
+            ) from None
+        if audit_payload_safety(model):
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot payload failed security safety audit.",
+            )
+
+        collected_dt = _parse_utc(model.header.collected_at)
+        age_seconds = max(0, int((now_dt - collected_dt).total_seconds()))
+        warnings: list[SafeDiagnostic] = []
+
+        if index.last_attempt.outcome == "failed_kept_previous" and target_id == index.latest_valid_snapshot_id:
+            freshness: FreshnessStatus = "stale_due_to_failed_refresh"
+            warnings.append(
+                SafeDiagnostic(
+                    code="WARN_SNAPSHOT_STALE_REFRESH_FAILED",
+                    severity="warning",
+                    component="profile_composition",
+                    logical_target=target_id,
+                    summary="Latest refresh failed; serving last-known-good snapshot retained from prior successful collection.",
+                )
+            )
+        elif age_seconds > model.header.ttl_seconds:
+            freshness = "stale_ttl_expired"
+            warnings.append(
+                SafeDiagnostic(
+                    code="WARN_SNAPSHOT_STALE_TTL",
+                    severity="warning",
+                    component="profile_composition",
+                    logical_target=target_id,
+                    summary="Snapshot TTL has expired; refresh collection is recommended.",
+                )
+            )
+        else:
+            freshness = "fresh"
+
+        if model.completeness == "partial":
+            warnings.append(
+                SafeDiagnostic(
+                    code="WARN_SNAPSHOT_PARTIAL",
+                    severity="warning",
+                    component="profile_composition",
+                    logical_target=target_id,
+                    summary="Snapshot completed partially; inspect component statuses for failed components.",
+                )
+            )
+
+        err_codes = [d.code for d in index.last_attempt.errors if d.code.startswith("ERR_")][:16]
+        meta = SnapshotEnvelopeMeta(
+            snapshot_id=model.header.snapshot_id,
+            collected_at=model.header.collected_at,
+            age_seconds=age_seconds,
+            freshness=freshness,
+            completeness=model.completeness,
+            mode="snapshot",
+            last_refresh_attempt=LastRefreshAttemptSummary(
+                attempted_at=index.last_attempt.attempted_at,
+                outcome=index.last_attempt.outcome,
+                error_codes=err_codes,  # type: ignore[arg-type]
+            ),
+        )
+        return LoadedSnapshotView(
+            snapshot=model,
+            meta=meta,
+            warnings=tuple(warnings),
+            index=index,
+        )
+
+
+__all__ = [
+    "INDEX_FILENAME",
+    "LoadedSnapshotView",
+    "PersistResult",
+    "SnapshotStore",
+    "SnapshotStoreError",
+]

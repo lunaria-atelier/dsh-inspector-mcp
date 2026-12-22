@@ -1,0 +1,17 @@
+{
+  "name": "@local/fictional-review-preset",
+  "version": "0.4.0",
+  "dsh": {
+    "bundle": {
+      "patch": "cordis.patch.yml",
+      "platforms": ["darwin", "linux", "win32"]
+    }
+  },
+  "engines": {
+    "dsh": "^0.2.2-alpha.2"
+  },
+  "exports": {
+    "./scoped-filter": "./scoped-filter.js",
+    "./locale/*.json": "./locale/*.json"
+  }
+}
