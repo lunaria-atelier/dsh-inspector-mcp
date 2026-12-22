@@ -596,7 +596,7 @@ class SnapshotStore:
                                 self._atomic_write_bytes(snap_path, prior_bytes, f"restore_{snap_id}")
                             except OSError:
                                 pass
-                        elif not already_indexed:
+                        elif not already_indexed or prior_bytes is None:
                             try:
                                 _safe_unlink(snap_path)
                                 _fsync_dir(self.output_dir)
