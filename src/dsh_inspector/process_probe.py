@@ -167,6 +167,12 @@ def _query_windows_pid_stats(pid: int) -> tuple[str, int | None, float | None] |
             ("PeakPagefileUsage", ctypes.c_size_t),
         ]
 
+    class FILETIME(ctypes.Structure):
+        _fields_ = [
+            ("dwLowDateTime", wt.DWORD),
+            ("dwHighDateTime", wt.DWORD),
+        ]
+
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
     kernel32.CreateToolhelp32Snapshot.restype = wt.HANDLE
@@ -178,6 +184,14 @@ def _query_windows_pid_stats(pid: int) -> tuple[str, int | None, float | None] |
     kernel32.CloseHandle.restype = wt.BOOL
     kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
     kernel32.OpenProcess.restype = wt.HANDLE
+    kernel32.GetProcessTimes.argtypes = [
+        wt.HANDLE,
+        ctypes.POINTER(FILETIME),
+        ctypes.POINTER(FILETIME),
+        ctypes.POINTER(FILETIME),
+        ctypes.POINTER(FILETIME),
+    ]
+    kernel32.GetProcessTimes.restype = wt.BOOL
     has_mem_info = hasattr(kernel32, "K32GetProcessMemoryInfo")
     if has_mem_info:
         kernel32.K32GetProcessMemoryInfo.argtypes = [
@@ -187,6 +201,7 @@ def _query_windows_pid_stats(pid: int) -> tuple[str, int | None, float | None] |
         ]
         kernel32.K32GetProcessMemoryInfo.restype = wt.BOOL
 
+    win_to_unix_epoch_100ns = 116_444_736_000_000_000
     snap = kernel32.CreateToolhelp32Snapshot(th32cs_snapprocess, 0)
     if not snap or snap == invalid_handle_value:
         return None
@@ -197,18 +212,37 @@ def _query_windows_pid_stats(pid: int) -> tuple[str, int | None, float | None] |
         while ok:
             if int(entry.th32ProcessID) == pid:
                 proc_name = _sanitize_process_name(str(entry.szExeFile))
-                rss_mb: float | None = None
-                if has_mem_info:
-                    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
-                    if handle:
-                        try:
-                            pmc = PROCESS_MEMORY_COUNTERS()
-                            pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
-                            if kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
-                                rss_mb = round(pmc.WorkingSetSize / (1024.0 * 1024.0), 2)
-                        finally:
-                            kernel32.CloseHandle(handle)
-                return proc_name, None, rss_mb
+                handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+                if not handle:
+                    return None
+                try:
+                    ft_create = FILETIME()
+                    ft_exit = FILETIME()
+                    ft_kernel = FILETIME()
+                    ft_user = FILETIME()
+                    if not kernel32.GetProcessTimes(
+                        handle,
+                        ctypes.byref(ft_create),
+                        ctypes.byref(ft_exit),
+                        ctypes.byref(ft_kernel),
+                        ctypes.byref(ft_user),
+                    ):
+                        return None
+                    create_ticks = (int(ft_create.dwHighDateTime) << 32) | int(ft_create.dwLowDateTime)
+                    if create_ticks <= win_to_unix_epoch_100ns:
+                        return None
+                    created_unix = (create_ticks - win_to_unix_epoch_100ns) / 10_000_000.0
+                    uptime_s = max(0, int(time.time() - created_unix))
+
+                    rss_mb: float | None = None
+                    if has_mem_info:
+                        pmc = PROCESS_MEMORY_COUNTERS()
+                        pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+                        if kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+                            rss_mb = round(pmc.WorkingSetSize / (1024.0 * 1024.0), 2)
+                    return proc_name, uptime_s, rss_mb
+                finally:
+                    kernel32.CloseHandle(handle)
             ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snap)

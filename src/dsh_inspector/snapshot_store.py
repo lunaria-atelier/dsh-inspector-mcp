@@ -483,6 +483,18 @@ class SnapshotStore:
                 pruned_snapshot_ids=tuple(pruned_ids),
             )
 
+    def _quarantine_corrupt_snapshot_file(self, entry: SnapshotHistoryEntry) -> None:
+        if entry.filename != f"{entry.snapshot_id}.json":
+            return
+        snap_path = self.output_dir / entry.filename
+        if not snap_path.is_file():
+            return
+        try:
+            _clear_readonly_for_replace_win32(snap_path)
+            os.replace(snap_path, self.output_dir / f".corrupt_{entry.filename}")
+        except OSError:
+            return
+
     def _record_failed_attempt_unlocked(
         self,
         errors: Sequence[SafeDiagnostic],
@@ -505,6 +517,7 @@ class SnapshotStore:
         existing = self._try_read_existing_index()
         promoted_entry: SnapshotHistoryEntry | None = None
         intact_history: list[SnapshotHistoryEntry] = []
+        corrupted_ids: list[str] = []
         if existing is not None and existing.history:
             ordered_candidates: list[SnapshotHistoryEntry] = []
             if existing.latest_valid_snapshot_id is not None:
@@ -522,6 +535,19 @@ class SnapshotStore:
                     if promoted_entry is None:
                         promoted_entry = cand
                     intact_history.append(cand)
+                else:
+                    corrupted_ids.append(cand.snapshot_id)
+                    self._quarantine_corrupt_snapshot_file(cand)
+
+        if corrupted_ids:
+            corrupt_diag = SafeDiagnostic(
+                code="ERR_SNAPSHOT_CORRUPTED",
+                severity="error",
+                component="profile_composition",
+                logical_target=corrupted_ids[0],
+                summary="Corrupted snapshot payload detected in store history and quarantined during recovery.",
+            )
+            safe_errors = [*safe_errors[:31], corrupt_diag]
 
         if existing is not None and promoted_entry is not None:
             if promoted_entry.snapshot_id == existing.latest_valid_snapshot_id:

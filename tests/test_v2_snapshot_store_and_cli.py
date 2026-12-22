@@ -268,6 +268,9 @@ def test_record_failed_attempt_promotes_older_intact_snapshot(tmp_path: Path) ->
     assert idx.latest_valid_snapshot_id == s1["header"]["snapshot_id"]
     assert idx.previous_valid_snapshot_id is None
     assert [e.snapshot_id for e in idx.history] == [s1["header"]["snapshot_id"]]
+    assert any(d.code == "ERR_SNAPSHOT_CORRUPTED" for d in idx.last_attempt.errors)
+    assert not s2_path.exists()
+    assert (store.output_dir / f".corrupt_{s2['header']['snapshot_id']}.json").is_file()
     view = store.load_snapshot(now=base_dt)
     assert view.snapshot.header.snapshot_id == s1["header"]["snapshot_id"]
     assert view.meta.freshness == "stale_due_to_failed_refresh"

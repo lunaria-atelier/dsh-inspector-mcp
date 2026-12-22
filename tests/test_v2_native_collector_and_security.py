@@ -23,7 +23,7 @@ from dsh_inspector.contracts.config_models import (
 from dsh_inspector.contracts.schema_export import SCHEMA_FILENAMES, default_frozen_proposal_dir
 from dsh_inspector.native_collector import collect_architecture_snapshot
 from dsh_inspector.output_guard import OutputGuard, audit_payload_safety
-from dsh_inspector.process_probe import probe_trusted_processes
+from dsh_inspector.process_probe import _query_windows_pid_stats, probe_trusted_processes
 from dsh_inspector.safe_reader import SafeReader
 from dsh_inspector.snapshot_store import SnapshotStore
 
@@ -472,6 +472,11 @@ override:
         - "file:///tmp/tool-b.js"
         - "sk-toolOrderSecret1234567890"
         - "!!js process.env.X"
+        - "{'x' * 118} sk-{'A' * 40}"
+        - "~/alice/tool"
+        - "$HOME/alice/tool"
+        - '%USERPROFILE%\\alice\\tool'
+        - 'C:Users\\alice\\tool'
       plugins: []
 
   - id: tool-subagent
@@ -494,6 +499,9 @@ override:
     preset_std = next(p for p in res.snapshot.presets if p.preset_id == "standard")
     assert preset_std.order is None
     assert all(item == "<withheld:unsafe_text>" for item in preset_std.tool_policy.tool_order)
+    assert "sk-" not in res.snapshot.model_dump_json()
+    lt_status = next(c for c in res.snapshot.components_status if c.component == "loader_tree_and_presets")
+    assert any(d.code == "WARN_SCOPE_SECTION_STRIPPED" for d in lt_status.errors)
     sec_inf = next(s for s in res.snapshot.prompt_pipeline.sections if s.section_name == "sec-inf")
     assert sec_inf.declared_order is None
     prof_layer = next(c for c in res.snapshot.composition_layers if c.layer_kind == "profile_patch")
@@ -569,6 +577,14 @@ def test_m2_pnpm_confined_symlink_layout_and_escaping_link_rejected(tmp_path: Pa
     if not _create_dir_link(orig_pkg, pnpm_real):
         pytest.skip("Directory links/junctions not permitted in this environment")
 
+    org_dir = profile_nm / "@fictional-org"
+    orig_helper = org_dir / "dsh-diagram-helper"
+    pnpm_helper = profile_nm / ".pnpm" / "@fictional-org+dsh-diagram-helper@1.2.0" / "node_modules" / "@fictional-org" / "dsh-diagram-helper"
+    pnpm_helper.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(orig_helper), str(pnpm_helper))
+    if not _create_dir_link(orig_helper, pnpm_helper):
+        pytest.skip("Directory links/junctions not permitted in this environment")
+
     outside_dir = tmp_path / "outside_secret_pkg"
     outside_dir.mkdir()
     (outside_dir / "package.json").write_text('{"name":"evil-pkg","version":"1.0.0"}', encoding="utf-8")
@@ -579,9 +595,17 @@ def test_m2_pnpm_confined_symlink_layout_and_escaping_link_rejected(tmp_path: Pa
     assert not res.is_total_failure and res.snapshot is not None
     pkg_names = {p.package_name for p in res.snapshot.packages}
     assert "@fictional-vendor/opaque-connector" in pkg_names
+    assert "@fictional-org/dsh-diagram-helper" in pkg_names
     assert "evil-pkg" not in pkg_names
     opaque_rec = next(p for p in res.snapshot.packages if p.package_name == "@fictional-vendor/opaque-connector")
     assert opaque_rec.location.relative_path == "node_modules/@fictional-vendor/opaque-connector"
+    helper_rec = next(p for p in res.snapshot.packages if p.package_name == "@fictional-org/dsh-diagram-helper")
+    assert helper_rec.location.relative_path == "node_modules/@fictional-org/dsh-diagram-helper"
+    assert not any(
+        w.code == "WARN_BUNDLE_SKIPPED"
+        and w.logical_target in {"@fictional-vendor/opaque-connector", "@fictional-org/dsh-diagram-helper"}
+        for w in res.warnings
+    )
     assert any(
         w.code == "WARN_BUNDLE_SKIPPED" and w.logical_target == "evil-pkg"
         for w in res.warnings
@@ -688,3 +712,24 @@ def test_l7_l9_n1_n8_diagnostics_pid_guards_duplicates_and_effective_stage(tmp_p
     )
     info_win, _, _ = probe_trusted_processes(cfg_w, reader, platform_name="win32")
     assert info_win.items == []
+
+    # R3: Windows PID-reuse detection via GetProcessTimes creation time.
+    if os.name == "nt":
+        self_pid = os.getpid()
+        win_stats = _query_windows_pid_stats(self_pid)
+        assert win_stats is not None and isinstance(win_stats[1], int)
+        win_uptime = win_stats[1]
+        win_pid_file = profile_dir / "run" / "win_self.pid"
+        win_pid_file.write_text(str(self_pid), encoding="utf-8")
+        stale_mtime = time.time() - (win_uptime + 600.0)
+        os.utime(win_pid_file, (stale_mtime, stale_mtime))
+        info_win_stale, _, _ = probe_trusted_processes(cfg_w, reader, platform_name="win32")
+        assert info_win_stale.items == []
+
+        now_ts = time.time()
+        os.utime(win_pid_file, (now_ts, now_ts))
+        info_win_live, _, _ = probe_trusted_processes(cfg_w, reader, platform_name="win32")
+        assert len(info_win_live.items) == 1
+        assert info_win_live.items[0].pid == self_pid
+        assert info_win_live.items[0].identity_confidence == "pid_file_verified"
+        assert isinstance(info_win_live.items[0].uptime_seconds, int)

@@ -353,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
     ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    except Exception:
+    except Exception as exc:
         if getattr(args, "command", None) == "snapshot" and getattr(args, "json", False):
             _emit_snapshot_summary(
                 {
@@ -366,7 +366,10 @@ def main(argv: list[str] | None = None) -> int:
                 as_json=True,
             )
         else:
-            print("ERROR: Unexpected failure while executing command.", file=sys.stderr)
+            print(
+                f"ERROR: Unexpected failure ({type(exc).__name__}) while executing command.",
+                file=sys.stderr,
+            )
         return 1
 
 

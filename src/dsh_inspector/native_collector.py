@@ -133,7 +133,10 @@ _SAFE_SUMMARY_ADAPTER = TypeAdapter(SafeSummaryText)
 _UTC_TS_ADAPTER = TypeAdapter(UtcTimestamp)
 
 _WITHHELD_UNSAFE_TEXT = "<withheld:unsafe_text>"
-_ABS_OR_FILE_SPEC_RE = re.compile(r"^(?:file://|/|\\\\|[A-Za-z]:[\\/])", re.IGNORECASE)
+_ABS_OR_FILE_SPEC_RE = re.compile(
+    r"^(?:file://|/|\\\\|~(?:[\\/]|$)|\$(?:HOME|USERPROFILE)(?:[\\/]|$)|%USERPROFILE%(?:[\\/]|$)|[A-Za-z]:)",
+    re.IGNORECASE,
+)
 
 _VALID_PLATFORMS = frozenset({"darwin", "linux", "win32", "freebsd", "openbsd"})
 _VALID_SUPPLIED_FIELDS = frozenset(
@@ -356,25 +359,28 @@ def _sanitize_free_string(
     component: ComponentId,
     field_label: str,
     logical_target: str | None = None,
-    diag_sink: list[SafeDiagnostic] | None = None,
+    diag_sinks: Sequence[list[SafeDiagnostic]] = (),
 ) -> str:
-    cleaned = raw.strip()[:max_len]
-    if cleaned and (_ABS_OR_FILE_SPEC_RE.match(cleaned) or audit_payload_safety({"v": cleaned})):
-        if diag_sink is not None:
-            diag_sink.append(
-                _make_diag(
-                    "WARN_UNKNOWN_PLUGIN_DEFAULT_DENY",
-                    "warning",
-                    component,
-                    f"Withheld unsafe text or host path in {field_label}.",
-                    logical_target=logical_target,
-                )
-            )
+    full = raw.strip()
+    if full and (_ABS_OR_FILE_SPEC_RE.match(full) or audit_payload_safety({"v": full})):
+        diag = _make_diag(
+            "WARN_SCOPE_SECTION_STRIPPED",
+            "warning",
+            component,
+            f"Withheld unsafe text or host path in {field_label}.",
+            logical_target=logical_target,
+        )
+        for sink in diag_sinks:
+            sink.append(diag)
         return _WITHHELD_UNSAFE_TEXT
-    return cleaned
+    return full[:max_len]
 
 
-def _split_module_specifier(spec: str) -> tuple[str | None, str | None]:
+def _split_module_specifier(
+    spec: str,
+    *,
+    diag_sinks: Sequence[list[SafeDiagnostic]] = (),
+) -> tuple[str | None, str | None]:
     """Split an ESM module specifier into (npm_package_name, subpath_export)."""
     if (
         not spec
@@ -400,6 +406,7 @@ def _split_module_specifier(spec: str) -> tuple[str | None, str | None]:
             max_len=128,
             component="loader_tree_and_presets",
             field_label="subpath_export",
+            diag_sinks=diag_sinks,
         )
     return _is_valid_npm_name(pkg_name), safe_sub
 
@@ -525,7 +532,11 @@ def _extract_client_extension(raw_pkg: Mapping[str, Any]) -> ClientExtensionInfo
     return ClientExtensionInfo.model_validate(kwargs)
 
 
-def _extract_exports_map(raw_pkg: Mapping[str, Any]) -> list[ExportMapEntry]:
+def _extract_exports_map(
+    raw_pkg: Mapping[str, Any],
+    *,
+    diag_sinks: Sequence[list[SafeDiagnostic]] = (),
+) -> list[ExportMapEntry]:
     exports_raw = raw_pkg.get("exports")
     entries: list[ExportMapEntry] = []
     if isinstance(exports_raw, str):
@@ -539,6 +550,7 @@ def _extract_exports_map(raw_pkg: Mapping[str, Any]) -> list[ExportMapEntry]:
                 max_len=128,
                 component="bundles_and_packages",
                 field_label="exports_map.subpath",
+                diag_sinks=diag_sinks,
             )
             if sub == ".":
                 kind = "entry"
@@ -716,6 +728,7 @@ def _build_package_meta(
     declarer: Literal["installation", "profile", "bundle_transitive", "unknown"],
     dsh_version: str | None,
     config: CollectorProfileConfig,
+    diag_sinks: Sequence[list[SafeDiagnostic]] = (),
 ) -> _ResolvedPkgMeta | None:
     try:
         pkg_json_path = pkg_dir / "package.json"
@@ -734,7 +747,7 @@ def _build_package_meta(
     version = _is_valid_semver(raw_pkg.get("version"))
     bundle_patches = _normalize_bundle_patches(raw_pkg)
     client_ext = _extract_client_extension(raw_pkg)
-    exports_map = _extract_exports_map(raw_pkg)
+    exports_map = _extract_exports_map(raw_pkg, diag_sinks=diag_sinks)
 
     dsh_block = raw_pkg.get("dsh") if isinstance(raw_pkg.get("dsh"), Mapping) else {}
     bundle_block = dsh_block.get("bundle") if isinstance(dsh_block.get("bundle"), Mapping) else {}
@@ -761,6 +774,7 @@ def _build_package_meta(
                         component="bundles_and_packages",
                         field_label="unmet_requirements",
                         logical_target=resolved_name,
+                        diag_sinks=diag_sinks,
                     )
                     for item in compat.unmet_requirements
                 ]
@@ -1254,6 +1268,7 @@ def collect_architecture_snapshot(
                     declarer="installation",
                     dsh_version=dsh_version,
                     config=config,
+                    diag_sinks=(warnings, install_errors),
                 )
                 if meta is None:
                     continue
@@ -1433,6 +1448,7 @@ def collect_architecture_snapshot(
                 declarer="profile",
                 dsh_version=dsh_version,
                 config=config,
+                diag_sinks=(warnings, prof_warnings),
             )
             if meta is None:
                 return
@@ -1560,6 +1576,7 @@ def collect_architecture_snapshot(
                 declarer=declarer,
                 dsh_version=dsh_version,
                 config=config,
+                diag_sinks=(warnings, bp_diags),
             )
             if meta is not None:
                 profile_pkg_map[meta.record.package_name] = meta
@@ -1889,12 +1906,15 @@ def collect_architecture_snapshot(
                 component="loader_tree_and_presets",
                 field_label="module_specifier",
                 logical_target=canonical,
-                diag_sink=warnings,
+                diag_sinks=(warnings, lt_errors),
             )
 
             raw_cfg = entry.get("config") if isinstance(entry.get("config"), Mapping) else {}
             is_group = mod_spec == "cordis:group"
-            pkg_name, subpath = _split_module_specifier(mod_spec)
+            pkg_name, subpath = _split_module_specifier(
+                mod_spec,
+                diag_sinks=(warnings, lt_errors),
+            )
             disabled_dir = _normalize_disabled_directive(entry.get("disabled"))
             wiring = _extract_cordis_wiring(entry)
 
@@ -2045,7 +2065,7 @@ def collect_architecture_snapshot(
                         component="loader_tree_and_presets",
                         field_label="asserted_module",
                         logical_target=resolved_target or _is_valid_canonical_path(target_str),
-                        diag_sink=warnings,
+                        diag_sinks=(warnings, lt_errors),
                     )
 
                 if resolved_target is None:
@@ -2464,7 +2484,7 @@ def collect_architecture_snapshot(
                             component="loader_tree_and_presets",
                             field_label="tool_order",
                             logical_target=preset_id,
-                            diag_sink=warnings,
+                            diag_sinks=(warnings, lt_errors),
                         )
                         for t in (rcfg.get("toolOrder") if isinstance(rcfg.get("toolOrder"), list) else ())
                         if isinstance(t, str) and t.strip()
@@ -2556,6 +2576,7 @@ def collect_architecture_snapshot(
 
         # 5. Prompt pipeline (deferred_v0_3 for JS AST; enforces $DSH_HOME privacy null invariants)
         t_pp = time.monotonic()
+        pp_diags: list[SafeDiagnostic] = []
         sp_cfg = SystemPromptServiceConfig(
             include_harness_identity=None,
             include_runtime_context=None,
@@ -2590,7 +2611,7 @@ def collect_architecture_snapshot(
                         component="prompt_pipeline",
                         field_label="tool_order",
                         logical_target=sp_row["canonical_row_path"],
-                        diag_sink=warnings,
+                        diag_sinks=(warnings, pp_diags),
                     )
                     for t in (raw_sp.get("toolOrder") if isinstance(raw_sp.get("toolOrder"), list) else ())
                     if isinstance(t, str) and t.strip()
@@ -2668,6 +2689,7 @@ def collect_architecture_snapshot(
             item_count=len(prompt_sections),
             duration_ms=int((time.monotonic() - t_pp) * 1000),
             evidence=sp_ev,
+            errors=pp_diags,
         )
 
         # 6. Runtime health (trusted process IDs only; schedules deferred_v0_3; logs default off)

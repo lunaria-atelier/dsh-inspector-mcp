@@ -737,13 +737,15 @@ class SafeReader:
         profile_root = profile_roots[0]
         ws_roots = self.named_roots.get("$DSH_WORKSPACE", ())
 
-        cur = profile_root / "node_modules"
+        nm_dir = profile_root / "node_modules"
         try:
-            nm_lstat = os.lstat(cur)
+            nm_lstat = os.lstat(nm_dir)
         except OSError:
             return None
         if _is_symlink_or_reparse(nm_lstat) or not stat.S_ISDIR(nm_lstat.st_mode):
             return None
+        nm_resolved = nm_dir.resolve(strict=True)
+        cur = nm_dir
 
         # Check intermediate @scope segment isn't escaping root via symlink.
         if len(segments) == 2:
@@ -755,6 +757,8 @@ class SafeReader:
             if _is_symlink_or_reparse(sc_lstat):
                 resolved_scope = scope_dir.resolve(strict=False)
                 if not any(_is_within_root(resolved_scope, wr) for wr in ws_roots):
+                    if _is_within_root(resolved_scope, nm_resolved):
+                        return None
                     raise PathEscapeError(
                         f"Scoped node_modules symlink escapes configured workspace roots: {package_name}"
                     )
@@ -775,6 +779,8 @@ class SafeReader:
         resolved_target = pkg_entry.resolve(strict=False)
         matching_ws = next((wr for wr in ws_roots if _is_within_root(resolved_target, wr)), None)
         if matching_ws is None:
+            if _is_within_root(resolved_target, nm_resolved) and resolved_target != nm_resolved:
+                return None
             raise PathEscapeError(
                 f"Workspace package symlink escapes configured $DSH_WORKSPACE roots: {package_name}"
             )
@@ -983,30 +989,31 @@ class SafeReader:
             if not stat.S_ISREG(st.st_mode):
                 raise SpecialFileError(f"Refusing to read special non-regular file: {rel_clean}")
             final_str = _windows_final_path_from_fd(fd)
-            if final_str is not None:
-                final_path = Path(final_str)
-                root_final_str = _windows_final_path_from_dir(owning_root)
-                if root_final_str is None:
-                    raise PathEscapeError(f"Could not verify owning root final path: {rel_clean}")
-                root_final_path = Path(root_final_str)
-                if os.path.normcase(str(final_path)) == os.path.normcase(str(root_final_path)):
-                    raise PathEscapeError(f"Opened handle resolved to owning root directory: {rel_clean}")
-                try:
-                    final_rel = final_path.relative_to(root_final_path).as_posix()
-                except ValueError:
-                    rf_norm = os.path.normcase(str(root_final_path)).rstrip("\\/")
-                    fp_norm = os.path.normcase(str(final_path))
-                    if not fp_norm.startswith(rf_norm + os.sep):
-                        raise PathEscapeError(f"Opened handle escaped owning root: {rel_clean}") from None
-                    final_rel = fp_norm[len(rf_norm) + 1 :].replace("\\", "/")
-                if os.path.normcase(final_rel.replace("/", os.sep)) != os.path.normcase(
-                    rel_clean.replace("/", os.sep)
-                ):
-                    raise PathEscapeError(f"Opened handle target changed (TOCTOU): {rel_clean}")
-                blocked, reason = self.is_blacklisted_relpath(final_rel)
-                if blocked:
-                    raise BlacklistedPathError(f"Access denied by blacklist ({reason}): {final_rel}")
-                self._enforce_dsh_home_policy(owning_alias, owning_root, final_rel)
+            if final_str is None:
+                raise PathEscapeError(f"Could not verify opened file handle final path: {rel_clean}")
+            final_path = Path(final_str)
+            root_final_str = _windows_final_path_from_dir(owning_root)
+            if root_final_str is None:
+                raise PathEscapeError(f"Could not verify owning root final path: {rel_clean}")
+            root_final_path = Path(root_final_str)
+            if os.path.normcase(str(final_path)) == os.path.normcase(str(root_final_path)):
+                raise PathEscapeError(f"Opened handle resolved to owning root directory: {rel_clean}")
+            try:
+                final_rel = final_path.relative_to(root_final_path).as_posix()
+            except ValueError:
+                rf_norm = os.path.normcase(str(root_final_path)).rstrip("\\/")
+                fp_norm = os.path.normcase(str(final_path))
+                if not fp_norm.startswith(rf_norm + os.sep):
+                    raise PathEscapeError(f"Opened handle escaped owning root: {rel_clean}") from None
+                final_rel = fp_norm[len(rf_norm) + 1 :].replace("\\", "/")
+            if os.path.normcase(final_rel.replace("/", os.sep)) != os.path.normcase(
+                rel_clean.replace("/", os.sep)
+            ):
+                raise PathEscapeError(f"Opened handle target changed (TOCTOU): {rel_clean}")
+            blocked, reason = self.is_blacklisted_relpath(final_rel)
+            if blocked:
+                raise BlacklistedPathError(f"Access denied by blacklist ({reason}): {final_rel}")
+            self._enforce_dsh_home_policy(owning_alias, owning_root, final_rel)
         except Exception:
             os.close(fd)
             raise
