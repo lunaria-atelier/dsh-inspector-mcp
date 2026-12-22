@@ -361,9 +361,9 @@ class SnapshotStore:
 
         try:
             if os.name != "posix":
-                # On Windows, applying read-only mode to index.json blocks future os.replace calls.
+                # On Windows, clearing read-only on the target allows replacing an existing file.
+                _clear_readonly_for_replace_win32(target_path)
                 if target_path.name == INDEX_FILENAME:
-                    _clear_readonly_for_replace_win32(target_path)
                     os.chmod(tmp_path, stat.S_IREAD | stat.S_IWRITE)
                 else:
                     os.chmod(tmp_path, self._file_mode)
@@ -543,18 +543,79 @@ class SnapshotStore:
                 history=kept_history,
             )
 
-            self._atomic_write_bytes(snap_path, raw_bytes, snap_id)
+            skip_payload_write = False
+            prior_bytes: bytes | None = None
+            backup_path: Path | None = None
+            if already_indexed and snap_path.is_file():
+                try:
+                    prior_bytes = snap_path.read_bytes()
+                except OSError:
+                    prior_bytes = None
+                if prior_bytes is not None and prior_bytes == raw_bytes:
+                    skip_payload_write = True
+                else:
+                    cand_backup = (
+                        self.output_dir
+                        / f".tmp_bak_{snap_id}_{os.getpid()}_{secrets.token_hex(4)}.json"
+                    )
+                    try:
+                        os.link(snap_path, cand_backup)
+                        backup_path = cand_backup
+                    except OSError:
+                        backup_path = None
+
+            if not skip_payload_write:
+                try:
+                    self._atomic_write_bytes(snap_path, raw_bytes, snap_id)
+                except Exception:
+                    if backup_path is not None and backup_path.exists():
+                        try:
+                            _safe_unlink(backup_path)
+                        except OSError:
+                            pass
+                    raise
+
             try:
                 self._write_index_atomic(new_index)
             except Exception:
-                if not already_indexed:
-                    try:
-                        _safe_unlink(snap_path)
-                        _fsync_dir(self.output_dir)
-                    except OSError:
-                        pass
+                if not skip_payload_write:
+                    restored = False
+                    if backup_path is not None and backup_path.exists():
+                        try:
+                            _clear_readonly_for_replace_win32(snap_path)
+                            os.replace(backup_path, snap_path)
+                            if os.name != "posix":
+                                os.chmod(snap_path, self._file_mode)
+                            _fsync_dir(self.output_dir)
+                            restored = True
+                        except OSError:
+                            restored = False
+                    if not restored:
+                        if already_indexed and prior_bytes is not None:
+                            try:
+                                self._atomic_write_bytes(snap_path, prior_bytes, f"restore_{snap_id}")
+                            except OSError:
+                                pass
+                        elif not already_indexed:
+                            try:
+                                _safe_unlink(snap_path)
+                                _fsync_dir(self.output_dir)
+                            except OSError:
+                                pass
+                    if backup_path is not None and backup_path.exists():
+                        try:
+                            _safe_unlink(backup_path)
+                        except OSError:
+                            pass
                 raise
 
+            backup_removed = False
+            if backup_path is not None:
+                try:
+                    _safe_unlink(backup_path)
+                    backup_removed = True
+                except OSError:
+                    pass
             quarantined_any = self._quarantine_entries(corrupted_old_entries)
             pruned_ids: list[str] = []
             for entry in pruned_entries:
@@ -565,7 +626,7 @@ class SnapshotStore:
                     except OSError:
                         continue
             self._cleanup_unreferenced_snapshots_unlocked({e.filename for e in kept_history})
-            if quarantined_any or pruned_ids:
+            if backup_removed or quarantined_any or pruned_ids:
                 _fsync_dir(self.output_dir)
 
             return PersistResult(

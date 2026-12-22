@@ -522,6 +522,86 @@ def test_cleanup_unreferenced_snapshots_reclaims_crash_orphans_and_preserves_ref
     assert not orphan_c.exists()
 
 
+def test_persist_snapshot_same_id_retry_preserves_old_payload_on_index_failure_and_skips_identical(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base_dt = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    s1_id = "snap_20261222T100000Z_000000000041"
+    s1 = _load_sample_snapshot(s1_id, "2026-12-22T10:00:00Z")
+    s1_retry = _load_sample_snapshot(s1_id, "2026-12-22T10:05:00Z")
+    orig_write = SnapshotStore._atomic_write_bytes
+
+    def _fail_index_write(self: SnapshotStore, target_path: Path, raw_bytes: bytes, tmp_prefix: str) -> None:
+        if target_path.name == "index.json":
+            raise OSError(errno.ENOSPC, "index disk full")
+        orig_write(self, target_path, raw_bytes, tmp_prefix)
+
+    # Sub-case A: hard-link backup restores prior payload when index write fails.
+    store_a = _make_store(tmp_path / "case_a", max_snapshots=3, max_age_days=7)
+    store_a.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
+    with monkeypatch.context() as m:
+        m.setattr(SnapshotStore, "_atomic_write_bytes", _fail_index_write)
+        with pytest.raises(OSError):
+            store_a.persist_snapshot(s1_retry, now=base_dt)
+
+    assert not list(store_a.output_dir.glob(".tmp_*"))
+    assert store_a.load_index().latest_valid_snapshot_id == s1_id
+    view_a = store_a.load_snapshot(s1_id, now=base_dt)
+    assert view_a.snapshot.header.collected_at == "2026-12-22T10:00:00Z"
+    if os.name == "posix":
+        assert stat.S_IMODE((store_a.output_dir / f"{s1_id}.json").stat().st_mode) == 0o440
+
+    # Sub-case B: in-memory prior_bytes fallback restores payload when os.link fails.
+    store_b = _make_store(tmp_path / "case_b", max_snapshots=3, max_age_days=7)
+    store_b.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
+
+    def _deny_link(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        raise OSError(errno.EPERM, "hard link disabled")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "link", _deny_link)
+        m.setattr(SnapshotStore, "_atomic_write_bytes", _fail_index_write)
+        with pytest.raises(OSError):
+            store_b.persist_snapshot(s1_retry, now=base_dt)
+
+    assert not list(store_b.output_dir.glob(".tmp_*"))
+    view_b = store_b.load_snapshot(s1_id, now=base_dt)
+    assert view_b.snapshot.header.collected_at == "2026-12-22T10:00:00Z"
+
+    # Sub-case C: identical bytes for an indexed snapshot_id skip payload overwrite.
+    store_c = _make_store(tmp_path / "case_c", max_snapshots=3, max_age_days=7)
+    store_c.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
+    written_targets: list[str] = []
+
+    def _record_write(self: SnapshotStore, target_path: Path, raw_bytes: bytes, tmp_prefix: str) -> None:
+        written_targets.append(target_path.name)
+        orig_write(self, target_path, raw_bytes, tmp_prefix)
+
+    with monkeypatch.context() as m:
+        m.setattr(SnapshotStore, "_atomic_write_bytes", _record_write)
+        res_same = store_c.persist_snapshot(copy.deepcopy(s1), now=base_dt)
+    assert res_same.outcome == "succeeded"
+    assert f"{s1_id}.json" not in written_targets
+    assert "index.json" in written_targets
+
+    written_fail_targets: list[str] = []
+
+    def _record_and_fail_index(self: SnapshotStore, target_path: Path, raw_bytes: bytes, tmp_prefix: str) -> None:
+        written_fail_targets.append(target_path.name)
+        if target_path.name == "index.json":
+            raise OSError(errno.ENOSPC, "index disk full")
+        orig_write(self, target_path, raw_bytes, tmp_prefix)
+
+    with monkeypatch.context() as m:
+        m.setattr(SnapshotStore, "_atomic_write_bytes", _record_and_fail_index)
+        with pytest.raises(OSError):
+            store_c.persist_snapshot(copy.deepcopy(s1), now=base_dt)
+    assert f"{s1_id}.json" not in written_fail_targets
+    view_c = store_c.load_snapshot(s1_id, now=base_dt)
+    assert view_c.snapshot.header.collected_at == "2026-12-22T10:00:00Z"
+
+
 def _build_workstation_leak_patterns(
     current_user: str,
     home_path: Path,
