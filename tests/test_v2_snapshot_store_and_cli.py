@@ -601,6 +601,18 @@ def test_persist_snapshot_same_id_retry_preserves_old_payload_on_index_failure_a
     view_c = store_c.load_snapshot(s1_id, now=base_dt)
     assert view_c.snapshot.header.collected_at == "2026-12-22T10:00:00Z"
 
+    # Sub-case D: indexed entry exists but its old payload is missing.
+    store_d = _make_store(tmp_path / "case_d", max_snapshots=3, max_age_days=7)
+    store_d.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
+    missing_path = store_d.output_dir / f"{s1_id}.json"
+    missing_path.unlink()
+    with monkeypatch.context() as m:
+        m.setattr(SnapshotStore, "_atomic_write_bytes", _fail_index_write)
+        with pytest.raises(OSError):
+            store_d.persist_snapshot(s1_retry, now=base_dt)
+    assert not missing_path.exists()
+    assert store_d.load_index().latest_valid_snapshot_id == s1_id
+
 
 def _build_workstation_leak_patterns(
     current_user: str,
