@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic Trigger for DSH Inspector Offline Snapshot Collector
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+RandomizedDelaySec=15s
+Persistent=true
+Unit=dsh-inspector-collector.service
+
+[Install]
+WantedBy=timers.target

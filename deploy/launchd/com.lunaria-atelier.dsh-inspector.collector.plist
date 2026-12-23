@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template LaunchDaemon for the offline dsh-inspector Collector (v0.2.0).
+  Replace all <PLACEHOLDER> entries before installation into /Library/LaunchDaemons/.
+  Recommended ownership/mode: root:wheel 0644.
+  Never inject DSH credentials or INSPECTOR_API_KEY into this plist.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.lunaria-atelier.dsh-inspector.collector</string>
+  <key>UserName</key>
+  <string>_dsh_collector</string>
+  <key>GroupName</key>
+  <string>_dsh_snapshots</string>
+  <key>Umask</key>
+  <integer>23</integer>
+  <key>WorkingDirectory</key>
+  <string>/opt/dsh-inspector-mcp</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/dsh-inspector-mcp/.venv/bin/dsh-inspector</string>
+    <string>snapshot</string>
+    <string>--config</string>
+    <string>/etc/dsh-inspector/collector_profile.yaml</string>
+    <string>--trigger</string>
+    <string>scheduled_timer</string>
+    <string>--json</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>LC_ALL</key>
+    <string>C</string>
+    <key>PYTHONDONTWRITEBYTECODE</key>
+    <string>1</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>StandardOutPath</key>
+  <string>/var/log/dsh-inspector/collector.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/dsh-inspector/collector.err.log</string>
+</dict>
+</plist>

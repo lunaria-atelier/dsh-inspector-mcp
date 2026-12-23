@@ -1,154 +1,101 @@
-# 宿主机部署与 Kelivo 接入指南
+# 宿主机部署与 Kelivo 接入指南（v0.2.0 OS 权限隔离）
 
-本文档面向宿主机部署运维，介绍如何从零完成 `dsh-inspector-mcp` 的配置、只读探测、离线审计、常驻运行以及 Kelivo Streamable HTTP 接入。
+本文档介绍 `dsh-inspector-mcp` v0.2.0 的 **Collector / MCP Server 分离部署架构**、独立身份与目录权限矩阵、macOS `launchd` 与 Linux `systemd` 模板使用方式、Kelivo 接入以及卸载回滚流程。
 
----
-
-## 1. 部署前置要求
-
-- Python **3.11+**
-- 包管理器 **uv**
-- 独立于 `DSH_ROOT` 的部署目录（**切勿**将本仓库克隆或放置到 DSH 目录内部）
+> 所有模板均使用通用占位符（如 `<DSH_INSTALL_DIR>`、`<DSH_HOME_DIR>`、`<DSH_WORKSPACE_DIR>`、`<PROFILE_NAME>`），不包含任何真实宿主机路径、用户名或凭据。
 
 ---
 
-## 2. `dsh_profile.yaml` 字段说明
+## 1. 身份、文件所有权与权限矩阵
 
-参考模板：[dsh_profile.example.yaml](../dsh_profile.example.yaml)
+| 资源 / 路径 | 所有者:组 | 权限 | Collector (`dsh-collector` / `_dsh_collector`) | MCP Server (`dsh-mcp` / `_dsh_mcp`) |
+| :--- | :--- | :--- | :--- | :--- |
+| `<DSH_INSTALL_DIR>` | `<dsh_owner>:<dsh_group>` | 按 DSH 默认 | 只读（`r-x` / `r--`） | **禁止访问（`EACCES`）** |
+| `<DSH_HOME_DIR>/profiles/<PROFILE_NAME>/{package.json,pnpm-*,cordis*.yml}` | `<dsh_owner>:<dsh_group>` | 按 DSH 默认 | 仅结构白名单只读 | **禁止访问（`EACCES`）** |
+| `<DSH_HOME_DIR>/{.credentials.yaml,personas,character_cards,attachments,cache,*.log,*.jsonl}` | `<dsh_owner>:<dsh_group>` | `0600`/`0700` | **禁止读取（OS + `SafeReader` 双重拒绝）** | **禁止访问（`EACCES`）** |
+| `/etc/dsh-inspector/collector_profile.yaml` | `root:dsh-collector`（macOS `root:_dsh_collector`） | `0640` | 只读 | **禁止访问（`EACCES`）** |
+| `/etc/dsh-inspector/mcp_server.yaml` | `root:dsh-mcp`（macOS `root:_dsh_mcp`） | `0640` | 无须访问 | 只读 |
+| `/etc/dsh-inspector/mcp_server.env`（仅含 `INSPECTOR_API_KEY`） | `root:dsh-mcp`（macOS `root:_dsh_mcp`） | `0440` | **禁止访问（`EACCES`）** | 只读 |
+| `/var/lib/dsh-inspector/snapshots/` | `dsh-collector:dsh-snapshots` | `0750` | 读写（原子写入与清理） | **只读遍历（`r-x`，无写/建锁权）** |
+| `/var/lib/dsh-inspector/snapshots/{index.json,snap_*.json}` | `dsh-collector:dsh-snapshots` | `0440` | 原子替换 | **只读（`r--`）** |
+| `/opt/dsh-inspector-mcp/` | `root:root`（macOS `root:wheel`） | `0755` | 只读执行 | 只读执行 |
 
-| 顶层段 | 关键子字段 | 说明 |
-| :--- | :--- | :--- |
-| `schema_version` | — | Profile 模板版本，当前为 `"1.0"` |
-| `core_configs` | `globs` | 相对于 `DSH_ROOT`（及适用 `DSH_DATA_DIR`）的核心配置文件匹配模式 |
-| `core_configs` | `whitelist_keys` | 核心配置允许提取的白名单键名（如 `version`/`model`/`providers`/`base_url`/`heartbeat`） |
-| `plugins` | `roots` | 插件根目录列表，每项含 `path`（仅允许相对路径）与 `source`（`builtin` / `external`） |
-| `plugins` | `manifest_files` | 插件清单元数据文件名（如 `plugin.yaml`、`plugin.json`、`package.json`、`pyproject.toml`） |
-| `plugins` | `config_globs` | 相对于各插件目录的配置文件匹配规则 |
-| `plugins` | `entry_globs` | 相对于各插件目录的入口源码匹配规则，用于提取导出签名 |
-| `prompt_pipeline` | `hook_globs` / `template_globs` / `hook_patterns` | 静态 Prompt Hook 源码扫描规则、模板文件路径与关键字提示 |
-| `runtime` | `process_keywords` / `pid_files` | 进程存活观测使用的关键字与可选 PID 文件规则 |
-| `runtime` | `log_globs` / `heartbeat_globs` | 日志文件规则（优先检索 `DSH_DATA_DIR`）与心跳/调度状态文件规则 |
-| `extra_blacklist` | — | 部署环境额外黑名单 glob（仅追加，绝不能覆盖 `SafeReader` 硬编码黑名单） |
-
----
-
-## 3. 四步上线标准操作规程（SOP）
-
-### 第 1 步：准备独立环境与 `.env`
-```bash
-uv sync
-cp .env.example .env
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-```
-编辑 `.env`（**务必确保该文件位于 `dsh-inspector-mcp` 目录而非 `DSH_ROOT` 内**）：
-- `DSH_ROOT`：真实 DSH 代码根目录
-- `DSH_DATA_DIR`：若数据/日志与代码目录分离，在此补充；否则留空
-- `DSH_PROFILE_PATH`：默认 `./dsh_profile.yaml`
-- `PROMPT_MODE`：推荐先保持 `metadata`；仅在确认脱敏结果安全后再按需切换为 `summary`
-- `INSPECTOR_API_KEY`：填入上方生成的强随机密钥
-
-### 第 2 步：运行 `discover` 并人工复核 `dsh_profile.yaml`
-```bash
-uv run dsh-inspector discover --dsh-root /path/to/dsh --out ./dsh_profile.yaml
-# 若存在独立数据目录：
-uv run dsh-inspector discover --dsh-root /path/to/dsh --data-dir /path/to/dsh-data --out ./dsh_profile.yaml
-```
-人工重点复核生成的 `dsh_profile.yaml`：
-- 顶部注释列出的 `Auto-blacklisted sensitive paths` 是否覆盖了宿主机所有敏感文件/目录；若有业务自定义敏感目录（如导出报表、私有缓存），追加到 `extra_blacklist`。
-- `core_configs.whitelist_keys` 是否仅保留分析架构所需的非敏感键。
-- `plugins.roots` 是否准确区分 `builtin` 与 `external`。
-
-### 第 3 步：运行 `dryrun` 离线零泄漏审计
-```bash
-uv run dsh-inspector dryrun --env-file ./.env
-# 或输出 JSON 便于脚本检查：
-uv run dsh-inspector dryrun --env-file ./.env --json
-```
-人工抽查清单：
-- 顶部 `LEAK CHECK` 必须显示 `PASS (0 patterns matched)`。
-- 逐段肉眼抽查 5 个工具输出中是否出现任何真实 API Key、代理账密、Webhook Token、私密人设正文或聊天记录片段。
-- 确认 `DSH_ROOT` 下执行 `git status` 无任何新增或修改。
-
-### 第 4 步：启动 `serve`
-```bash
-uv run dsh-inspector serve --env-file ./.env
-```
-服务默认监听 `http://127.0.0.1:8765/mcp`（采用 `stateless_http=True`，对移动端/桌面端断线重连友好）。
+### 环境变量隔离原则
+- **Collector**：仅注入 `PATH`、`LC_ALL=C`、`PYTHONDONTWRITEBYTECODE=1`；不得注入 `INSPECTOR_API_KEY` 或任何 DSH/LLM API Key。
+- **MCP Server**：仅通过独立 `0440` `mcp_server.env` 提供 `INSPECTOR_API_KEY`（长度 `>= 24` 字符，fail-closed）；`systemd` 使用 `UnsetEnvironment=` 显式清除 `DSH_*`/`OPENAI_*`/`DEEPSEEK_*`/`ANTHROPIC_*`/`PROMPT_MODE`；服务进程启动时 `scrub_server_environ()` 再次按白名单剥离。
 
 ---
 
-## 4. 常驻守护进程模板
+## 2. 配置文件说明
 
-### macOS `launchd`
-保存至 `~/Library/LaunchAgents/com.local.dsh-inspector-mcp.plist`：
+- Collector：[collector_profile.example.yaml](../collector_profile.example.yaml)（`schema_version: "0.2.0"`, `config_kind: "collector_profile"`）
+  - 必查项：`dsh_home_policy.access_mode: "structural_allowlist_only"`、`read_plugin_data_dirs: false`、`enable_log_digest_scan: false`、`forbid_dsh_home_content_reads: true`、`file_mode_octal: "0440"`。
+  - 若使用 `launchd`/`systemd` 服务探测，在 `process_service_targets` 中将原始 Label 映射为无隐私标识的 `service_alias`。
+- MCP Server：[mcp_server.example.yaml](../mcp_server.example.yaml)（`schema_version: "0.2.0"`, `config_kind: "mcp_server"`）
+  - 默认 `mode: "snapshot"`、`allow_live_mode: false`、`reject_corrupted: true`、`auth.fail_closed: true`、`auth.min_key_length: 24`。
+  - **切勿**在 `mode: "snapshot"` 下填入 `live_target_config_path`（Schema 直接拒绝）。
+- 环境变量模板：[.env.example](../.env.example) → 部署至 `/etc/dsh-inspector/mcp_server.env`（`0440`）。
+  - 生成强随机密钥：`python3 -c "import secrets; print(secrets.token_urlsafe(32))"`。
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.local.dsh-inspector-mcp</string>
-  <key>WorkingDirectory</key>
-  <string>/ABS/PATH/TO/dsh-inspector-mcp</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/ABS/PATH/TO/uv</string>
-    <string>run</string>
-    <string>dsh-inspector</string>
-    <string>serve</string>
-    <string>--env-file</string>
-    <string>/ABS/PATH/TO/dsh-inspector-mcp/.env</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>StandardOutPath</key>
-  <string>/tmp/dsh-inspector-mcp.out.log</string>
-  <key>StandardErrorPath</key>
-  <string>/tmp/dsh-inspector-mcp.err.log</string>
-</dict>
-</plist>
-```
+---
 
-加载与管理：
+## 3. Linux `systemd` 分离部署模板
+
+模板文件位于 [deploy/systemd/](../deploy/systemd/)：
+- `dsh-inspector-collector.service`（`Type=oneshot`，`PrivateNetwork=yes`，`IPAddressDeny=any`，`ReadWritePaths=/var/lib/dsh-inspector/snapshots`）
+- `dsh-inspector-collector.timer`（每 5 分钟触发一次，`RandomizedDelaySec=15s`，`Persistent=true`）
+- `dsh-inspector-mcp.service`（`Type=simple`，**零 `ReadWritePaths`**，`ReadOnlyPaths=/var/lib/dsh-inspector/snapshots`，`InaccessiblePaths` 屏蔽 DSH 全部原始目录，且**不依赖** Collector 或 DSH 主进程运行）
+
+部署步骤（替换全部 `<PLACEHOLDER>` 后执行）：
 ```bash
-launchctl load -w ~/Library/LaunchAgents/com.local.dsh-inspector-mcp.plist
-launchctl unload ~/Library/LaunchAgents/com.local.dsh-inspector-mcp.plist
-```
+sudo groupadd --system dsh-snapshots
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid dsh-snapshots dsh-collector
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin --groups dsh-snapshots dsh-mcp
 
-### Linux `systemd`（用户级示例）
-保存至 `~/.config/systemd/user/dsh-inspector-mcp.service`：
+sudo install -d -m 0750 -o dsh-collector -g dsh-snapshots /var/lib/dsh-inspector/snapshots
+sudo install -d -m 0755 -o root -g root /etc/dsh-inspector
+sudo install -m 0640 -o root -g dsh-collector collector_profile.example.yaml /etc/dsh-inspector/collector_profile.yaml
+sudo install -m 0640 -o root -g dsh-mcp mcp_server.example.yaml /etc/dsh-inspector/mcp_server.yaml
+sudo install -m 0440 -o root -g dsh-mcp .env.example /etc/dsh-inspector/mcp_server.env
+# 编辑以上配置文件填入真实路径与强随机 INSPECTOR_API_KEY
 
-```ini
-[Unit]
-Description=DSH Read-Only Inspector MCP Server
-After=network.target
+# 安装并校验 unit 文件
+sudo cp deploy/systemd/dsh-inspector-* /etc/systemd/system/
+# 编辑 unit 中的 <DSH_INSTALL_DIR> / <DSH_HOME_DIR> / <PROFILE_NAME> / <DSH_WORKSPACE_DIR>
+sudo systemd-analyze verify /etc/systemd/system/dsh-inspector-*
+sudo systemctl daemon-reload
 
-[Service]
-WorkingDirectory=/ABS/PATH/TO/dsh-inspector-mcp
-ExecStart=/ABS/PATH/TO/uv run dsh-inspector serve --env-file /ABS/PATH/TO/dsh-inspector-mcp/.env
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-```
-
-启用与查看日志：
-```bash
-systemctl --user daemon-reload
-systemctl --user enable --now dsh-inspector-mcp
-journalctl --user -u dsh-inspector-mcp -f
+# 先手动跑一次采集，再启用定时器和 MCP Server
+sudo systemctl start dsh-inspector-collector.service
+sudo systemctl enable --now dsh-inspector-collector.timer
+sudo systemctl enable --now dsh-inspector-mcp.service
 ```
 
 ---
 
-## 5. Kelivo 接入配置与故障排查
+## 4. macOS `launchd` 分离部署模板
 
-### Kelivo JSON 配置片段
+模板文件位于 [deploy/launchd/](../deploy/launchd/)：
+- `com.lunaria-atelier.dsh-inspector.collector.plist`（`_dsh_collector:_dsh_snapshots`，`Umask=23` 即 `027`，`StartInterval=300`）
+- `com.lunaria-atelier.dsh-inspector.mcp.plist`（`_dsh_mcp:_dsh_snapshots`，`Umask=63` 即 `077`，通过 `0440` `--env-file` 注入 `INSPECTOR_API_KEY`，plist 本身不含任何密钥）
+
+部署要点（需宿主机管理员按 macOS `dscl` 创建低权限账号，详见 [Phase 3 实机验收清单](implementation/v0.2.0-phase3-traceability.md)）：
+```bash
+sudo install -d -m 0750 -o _dsh_collector -g _dsh_snapshots /var/lib/dsh-inspector/snapshots
+sudo install -d -m 0755 -o root -g wheel /var/log/dsh-inspector /etc/dsh-inspector
+sudo install -m 0644 -o root -g wheel deploy/launchd/com.lunaria-atelier.dsh-inspector.*.plist /Library/LaunchDaemons/
+sudo plutil -lint /Library/LaunchDaemons/com.lunaria-atelier.dsh-inspector.*.plist
+
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.lunaria-atelier.dsh-inspector.collector.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.lunaria-atelier.dsh-inspector.mcp.plist
+```
+
+> 请确认 `_dsh_mcp` **不在**拥有 DSH 原始目录的组中；`_dsh_snapshots` 组仅用于共享只读快照目录。
+
+---
+
+## 5. Kelivo Streamable HTTP 接入配置
+
 ```json
 {
   "mcpServers": {
@@ -163,12 +110,20 @@ journalctl --user -u dsh-inspector-mcp -f
 }
 ```
 
-### 远程 / 移动端访问建议
-- 保持 `INSPECTOR_HOST=127.0.0.1`，切勿直接将未加密 HTTP 暴露到公网。
-- 通过 Tailscale、WireGuard、SSH 隧道或带 TLS 的反向代理（如 Caddy/Nginx）转发 `/mcp` 到本机 `127.0.0.1:8765/mcp`，并保留 `Authorization` 请求头透传。
+> 若从远端/移动端连接，请保持服务绑定 `127.0.0.1`，并通过 TLS 反向代理或私有隧道转发 `/mcp`，勿将明文 HTTP 直接暴露至公网。
 
-### 常见故障排查
-- **启动报错 `INSPECTOR_API_KEY is required and cannot be empty (fail-closed)`**：确认 `.env` 已配置非空 `INSPECTOR_API_KEY` 且已传入 `--env-file` 或导出到进程环境变量。
-- **启动报错 `Refusing to load .env file inside protected DSH directory`**：请将 `.env` 移至 `dsh-inspector-mcp` 独立目录。
-- **请求返回 `401 Unauthorized`**：检查 Kelivo 请求头格式是否为精确的 `Authorization: Bearer <KEY>`，以及反代是否剥离了 `Authorization` Header。
-- **临时切换 `PROMPT_MODE`**：将环境变量 `PROMPT_MODE` 在 `metadata` 与 `summary` 间切换即可（CLI 模式下重新传入 `--prompt-mode`）；建议默认保持 `metadata`。
+---
+
+## 6. 故障排查与卸载回滚
+
+### 常见错误码
+- `ERR_SNAPSHOT_UNAVAILABLE`：尚无有效快照索引或全部历史快照暂时不可读；不会回退至 Live 模式。先执行 `dsh-inspector snapshot --config ... --json` 排查采集器。
+- `ERR_SNAPSHOT_CORRUPTED`：索引或载荷校验失败（篡改/大小或 SHA-256 不匹配/Schema 或安全审计失败）；保持 fail-closed。
+- `ERR_SNAPSHOT_SCHEMA_UNSUPPORTED`：遇到非 `0.2.x` 快照或索引版本；拒绝读取。
+- `LegacyConfigMigrationError`（CLI 退出码 `1`）：使用了 v0.1.0 `--dsh-root`/`--profile` 参数或 `schema_version: "1.0"` 配置；请拆分为 v0.2.0 两个配置文件。
+- `401 Unauthorized`：检查 `Authorization: Bearer <INSPECTOR_API_KEY>`（长度 `>= 24`）。
+
+### 卸载与回滚（不触碰 DSH 原始目录）
+- **Linux `systemd`**：`sudo systemctl disable --now dsh-inspector-mcp.service dsh-inspector-collector.timer dsh-inspector-collector.service && sudo rm -f /etc/systemd/system/dsh-inspector-* && sudo systemctl daemon-reload`
+- **macOS `launchd`**：`sudo launchctl bootout system/com.lunaria-atelier.dsh-inspector.mcp && sudo launchctl bootout system/com.lunaria-atelier.dsh-inspector.collector && sudo rm -f /Library/LaunchDaemons/com.lunaria-atelier.dsh-inspector.*.plist`
+- 按需保留或归档 `/var/lib/dsh-inspector/snapshots` 与 `/etc/dsh-inspector/`；**绝不要**修改或删除 DSH 原始目录。

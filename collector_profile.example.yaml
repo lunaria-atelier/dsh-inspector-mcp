@@ -1,0 +1,68 @@
+# dsh-inspector-mcp v0.2.0 Collector 配置模板（离线采集侧，独立低特权只读账号运行）
+# 请将本文件部署至 /etc/dsh-inspector/collector_profile.yaml（权限 0640，owner root:dsh-collector）
+# 注意：使用通用占位路径，切勿将真实宿主机隐私或凭据写入版本库。
+
+schema_version: "0.2.0"
+config_kind: "collector_profile"
+
+target:
+  layout_kind: "dsh_native_v2"
+  profile_name: "web"
+  dsh_install_path: "/opt/dsh-install"
+  dsh_home_path: "/srv/dsh-home"
+  profile_dir_path: "/srv/dsh-home/profiles/web"
+  dsh_home_policy:
+    access_mode: "structural_allowlist_only"
+    allowed_profile_structural_files:
+      - "package.json"
+      - "pnpm-workspace.yaml"
+      - "pnpm-lock.yaml"
+      - "cordis.yml"
+      - "cordis.patch.yml"
+    read_plugin_data_dirs: false
+  workspace_paths:
+    - workspace_alias: "local-plugins-ws"
+      path: "/srv/dsh-workspaces/plugins"
+  extra_blacklist:
+    - "tmp/**"
+    - "backups/**"
+    - "*.bak"
+
+collection_policy:
+  enable_git_probe: false
+  enable_process_probe: true
+  enable_log_digest_scan: false
+  process_service_targets:
+    - service_alias: "dsh-main-daemon"
+      manager: "systemd"
+      unit_or_label: "dsh-daemon.service"
+  pid_file_globs: []
+  max_file_bytes: 524288
+  max_files_scanned: 2000
+  max_scan_depth: 6
+  max_total_bytes: 33554432
+  max_duration_seconds: 30
+
+diagnostics_policy:
+  allow_readme_excerpts: false
+  allow_prompt_summaries: false
+  allow_structured_error_categories: true
+  forbid_dsh_home_content_reads: true
+
+snapshot_store:
+  output_dir: "/var/lib/dsh-inspector/snapshots"
+  ttl_seconds: 3600
+  max_snapshots: 20
+  max_age_days: 14
+  file_mode_octal: "0440"
+
+config_allowlists:
+  unknown_plugin_mode: "default_deny"
+  core_path_allowlist:
+    - path: "systemPrompt.includeHarnessIdentity"
+      expected_type: "boolean"
+    - path: "systemPrompt.includeRuntimeContext"
+      expected_type: "boolean"
+    - path: "preset.order"
+      expected_type: "number"
+  adapter_registry: []

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -21,6 +21,53 @@ VALID_PROMPT_MODES: tuple[PromptMode, ...] = ("metadata", "summary")
 MIN_MAX_RESPONSE_CHARS = 500
 DEFAULT_MAX_RESPONSE_CHARS = 12_000
 MAX_MAX_RESPONSE_CHARS = 24_000
+
+# Minimal runtime allowlist retained by the Snapshot-first MCP Server process.
+# All DSH credentials, LLM API keys, PROMPT_MODE, and INSPECTOR_API_KEY (post-load) are stripped.
+SERVER_ALLOWED_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "SYSTEMDRIVE",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "HOME",
+        "USER",
+        "USERNAME",
+        "USERPROFILE",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "VIRTUAL_ENV",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+        "PYTHONDONTWRITEBYTECODE",
+        "NO_PROXY",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+)
+
+
+def scrub_server_environ(environ: MutableMapping[str, str] | None = None) -> list[str]:
+    """Remove all non-allowlisted environment variables from the MCP server process.
+
+    Returns the sorted names of removed keys without ever returning their values.
+    """
+    target: MutableMapping[str, str] = os.environ if environ is None else environ
+    removed = sorted(key for key in list(target.keys()) if key not in SERVER_ALLOWED_ENV_KEYS)
+    for key in removed:
+        target.pop(key, None)
+    return removed
 
 
 class ConfigError(ValueError):

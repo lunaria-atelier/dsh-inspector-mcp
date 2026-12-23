@@ -1,0 +1,46 @@
+[Unit]
+Description=DSH Inspector Snapshot-First Read-Only MCP Server (v0.2.0)
+Documentation=https://github.com/lunaria-atelier/dsh-inspector-mcp
+After=network.target
+# Intentionally does NOT require dsh-inspector-collector.service or DSH daemon:
+# MCP Server continues serving validated LKG snapshots while collector or DSH is offline.
+
+[Service]
+Type=simple
+User=dsh-mcp
+Group=dsh-mcp
+SupplementaryGroups=dsh-snapshots
+UMask=0077
+WorkingDirectory=/opt/dsh-inspector-mcp
+
+# Dedicated server auth secret only (mode 0440, root:dsh-mcp). Never share DSH .env.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=LC_ALL=C
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/dsh-inspector/mcp_server.env
+UnsetEnvironment=DSH_API_KEY DSH_ROOT DSH_DATA_DIR DSH_HOME DSH_PROFILE_PATH OPENAI_API_KEY DEEPSEEK_API_KEY ANTHROPIC_API_KEY PROMPT_MODE
+
+ExecStart=/opt/dsh-inspector-mcp/.venv/bin/dsh-inspector serve --config /etc/dsh-inspector/mcp_server.yaml
+Restart=on-failure
+RestartSec=5s
+
+# Hard privilege & filesystem isolation: zero write access and zero access to raw DSH dirs.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+ReadOnlyPaths=/var/lib/dsh-inspector/snapshots
+ReadOnlyPaths=/etc/dsh-inspector/mcp_server.yaml
+InaccessiblePaths=<DSH_INSTALL_DIR>
+InaccessiblePaths=<DSH_HOME_DIR>
+InaccessiblePaths=<DSH_WORKSPACE_DIR>
+InaccessiblePaths=/etc/dsh-inspector/collector_profile.yaml
+
+[Install]
+WantedBy=multi-user.target

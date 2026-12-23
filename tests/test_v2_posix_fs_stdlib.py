@@ -10,6 +10,8 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -69,6 +71,15 @@ class TestPosixSafeReaderSecurity(unittest.TestCase):
         os.symlink(self.outside, link)
         with self.assertRaises(PathEscapeError):
             self.reader.read_text("leaf_link.json", base=self.profile_dir, root_alias="$DSH_PROFILE")
+
+        env_file = self.profile_dir / ".env"
+        env_file.write_text("API_KEY=sk-symlinksecret1234567890", encoding="utf-8")
+        alias_link = self.profile_dir / "safe_alias.yaml"
+        os.symlink(env_file, alias_link)
+        with self.assertRaises(BlacklistedPathError):
+            self.reader.read_text("safe_alias.yaml", base=self.profile_dir, root_alias="$DSH_PROFILE")
+        with self.assertRaises(BlacklistedPathError):
+            SafeReader(dsh_root=self.profile_dir).read_text("safe_alias.yaml")
 
         in_root_link = self.profile_dir / "in_root_link.json"
         os.symlink(self.normal_file, in_root_link)
@@ -189,6 +200,107 @@ class TestPosixSafeReaderSecurity(unittest.TestCase):
             self.assertEqual(ref["expression_class"], expected_cls)
             self.assertIs(ref["raw_exposed"], False)
             self.assertNotIn(expr, str(ref))
+
+    def test_posix_readonly_snapshot_dir_and_fchmod_0440(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("Running as root bypasses POSIX DAC permission checks")
+        snap_dir = self.tmp_dir / "snapshots"
+        snap_dir.mkdir(mode=0o750)
+        snap_file = snap_dir / "snap_20261223T000000Z_a1b2c3d4e5f6.json"
+        fd = os.open(str(snap_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, b'{"ok":true}')
+            os.fsync(fd)
+            os.fchmod(fd, 0o440)
+        finally:
+            os.close(fd)
+        self.assertEqual(stat.S_IMODE(snap_file.stat().st_mode), 0o440)
+        os.chmod(snap_dir, 0o550)
+        # Reading succeeds via O_RDONLY | O_NOFOLLOW | O_NONBLOCK.
+        rfd = os.open(str(snap_file), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            self.assertEqual(os.read(rfd, 64), b'{"ok":true}')
+        finally:
+            os.close(rfd)
+        # Writing or creating a lock file fails with EACCES/EPERM.
+        with self.assertRaises(PermissionError):
+            os.open(str(snap_file), os.O_WRONLY)
+        with self.assertRaises(PermissionError):
+            os.open(str(snap_dir / ".snapshot_store.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+
+    def test_posix_flock_contention_and_release_across_processes(self) -> None:
+        import fcntl
+
+        lock_file = self.tmp_dir / ".snapshot_store.lock"
+        fd = os.open(str(lock_file), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            probe = (
+                "import fcntl, os, sys\n"
+                f"fd = os.open({str(lock_file)!r}, os.O_RDWR)\n"
+                "try:\n"
+                "    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                "    sys.exit(0)\n"
+                "except BlockingIOError:\n"
+                "    sys.exit(42)\n"
+                "finally:\n"
+                "    os.close(fd)\n"
+            )
+            res_busy = subprocess.run([sys.executable, "-c", probe], check=False)
+            self.assertEqual(res_busy.returncode, 42)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            res_free = subprocess.run([sys.executable, "-c", probe], check=False)
+            self.assertEqual(res_free.returncode, 0)
+        finally:
+            os.close(fd)
+
+    def test_posix_systemd_show_and_analyze_templates(self) -> None:
+        if not shutil.which("systemctl"):
+            self.skipTest("systemctl not available")
+        out = subprocess.run(
+            ["systemctl", "show", "--property=LoadState,SubState,MainPID", "systemd-journald.service"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if out.returncode == 0:
+            self.assertIn("SubState=", out.stdout)
+        if not shutil.which("systemd-analyze"):
+            self.skipTest("systemd-analyze not available")
+        repo_root = Path(__file__).resolve().parent.parent
+        deploy_dir = repo_root / "deploy" / "systemd"
+        if not deploy_dir.is_dir():
+            self.skipTest("deploy/systemd directory not found")
+        stage = self.tmp_dir / "systemd_stage"
+        stage.mkdir()
+        dummy = self.tmp_dir / "dummy"
+        dummy.mkdir()
+        for src in sorted(deploy_dir.glob("*")):
+            rendered = (
+                src.read_text(encoding="utf-8")
+                .replace("<DSH_INSTALL_DIR>", str(dummy))
+                .replace("<DSH_HOME_DIR>", str(dummy))
+                .replace("<PROFILE_NAME>", "web")
+                .replace("<DSH_WORKSPACE_DIR>", str(dummy))
+                .replace("/opt/dsh-inspector-mcp/.venv/bin/dsh-inspector", "/bin/true")
+                .replace("/etc/dsh-inspector/collector_profile.yaml", "/dev/null")
+                .replace("/etc/dsh-inspector/mcp_server.yaml", "/dev/null")
+                .replace("/etc/dsh-inspector/mcp_server.env", "/dev/null")
+            )
+            (stage / src.name).write_text(rendered, encoding="utf-8")
+        verify = subprocess.run(
+            ["systemd-analyze", "verify", *(str(p) for p in sorted(stage.glob("*")))],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        # Note: systemd-analyze verify may emit warnings on nonexistent unprivileged service users
+        # (dsh-collector/dsh-mcp), so assert zero fatal syntax/parse errors in unit structure.
+        combined = (verify.stdout or "") + "\n" + (verify.stderr or "")
+        for bad_marker in ("Invalid syntax", "Failed to parse", "Unknown section"):
+            self.assertNotIn(bad_marker, combined)
 
 
 if __name__ == "__main__":

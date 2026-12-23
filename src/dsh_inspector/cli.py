@@ -19,15 +19,29 @@ from dsh_inspector.collectors import (
     collect_sanitized_config,
     collect_topology,
 )
-from dsh_inspector.config import ConfigError, InspectorConfig, load_collector_profile_config
+from dsh_inspector.config import (
+    ConfigError,
+    InspectorConfig,
+    LegacyConfigMigrationError,
+    load_collector_profile_config,
+    load_env_file,
+    load_mcp_server_config,
+    resolve_server_api_key,
+    scrub_server_environ,
+)
 from dsh_inspector.contracts.common import SafeDiagnostic
+from dsh_inspector.contracts.config_models import McpServerConfig
 from dsh_inspector.discover import discover_profile, write_discovered_profile
 from dsh_inspector.native_collector import collect_architecture_snapshot
 from dsh_inspector.output_guard import OutputGuardError
 from dsh_inspector.profile import ProfileError, load_profile
 from dsh_inspector.safe_reader import SafeReader, SecurityViolationError
 from dsh_inspector.server import create_app
-from dsh_inspector.snapshot_store import SnapshotStore, SnapshotStoreError
+from dsh_inspector.snapshot_store import (
+    SnapshotStore,
+    SnapshotStoreError,
+    SnapshotStoreLockError,
+)
 
 _LEAK_AUDIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("vendor_sk", re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b")),
@@ -223,6 +237,25 @@ def _cmd_snapshot(args: argparse.Namespace) -> int:
             snap_id = persisted.snapshot_id
             completeness = result.snapshot.completeness if snap_id is not None else None
             error_codes = [d.code for d in persisted.index.last_attempt.errors if d.code.startswith("ERR_")]
+    except SnapshotStoreLockError:
+        try:
+            existing = store.load_index()
+            outcome = existing.last_attempt.outcome
+            error_codes = [d.code for d in existing.last_attempt.errors if d.code.startswith("ERR_")]
+        except OutputGuardError:
+            outcome = "failed_no_valid_snapshot"
+            error_codes = ["ERR_COMPONENT_COLLECTION_FAILED"]
+        _emit_snapshot_summary(
+            {
+                "ok": False,
+                "outcome": outcome,
+                "snapshot_id": None,
+                "completeness": None,
+                "error_codes": error_codes,
+            },
+            as_json=args.json,
+        )
+        return 1
     except OSError:
         outcome, error_codes = _best_effort_record_failure(
             store,
@@ -269,19 +302,50 @@ def _cmd_snapshot(args: argparse.Namespace) -> int:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
-    env_file = Path(args.env_file) if args.env_file else None
-    config = InspectorConfig.from_env(
-        env_file=env_file,
-        dsh_root_override=Path(args.dsh_root) if args.dsh_root else None,
-        dsh_data_dir_override=Path(args.data_dir) if args.data_dir else None,
-        profile_path_override=Path(args.profile) if args.profile else None,
-        host_override=args.host,
-        port_override=args.port,
+    if any(val is not None for val in (args.dsh_root, args.data_dir, args.profile)):
+        raise LegacyConfigMigrationError(
+            "Legacy serve flags (--dsh-root, --data-dir, --profile) are unsupported in v0.2.0. "
+            "Use --config <mcp_server.yaml|json> with a split v0.2.0 McpServerConfig "
+            "(mode='snapshot' default; offline collection runs via 'dsh-inspector snapshot')."
+        )
+
+    import os
+
+    merged_env: dict[str, str] = {}
+    if args.env_file:
+        merged_env.update(load_env_file(Path(args.env_file)))
+    merged_env.update(os.environ)
+
+    raw_cfg_path = args.config or merged_env.get("INSPECTOR_SERVER_CONFIG", "").strip()
+    if not raw_cfg_path:
+        raise ConfigError(
+            "Missing v0.2.0 server configuration: pass --config <mcp_server.yaml|json> "
+            "or set INSPECTOR_SERVER_CONFIG."
+        )
+
+    server_cfg = load_mcp_server_config(
+        Path(raw_cfg_path),
+        environ=merged_env,
+        require_api_key=False,
     )
-    # Fail-closed check before constructing or running the HTTP server.
-    config.validate_for_serve()
-    app = create_app(config)
-    uvicorn.run(app, host=config.host, port=config.port)
+    if args.host is not None or args.port is not None:
+        raw_dict = server_cfg.model_dump(by_alias=True)
+        if args.host is not None:
+            raw_dict["host"] = args.host
+        if args.port is not None:
+            raw_dict["port"] = args.port
+        try:
+            server_cfg = McpServerConfig.model_validate(raw_dict)
+        except Exception:
+            raise ConfigError(
+                "Invalid host/port override for configured server mode (fail-closed)."
+            ) from None
+
+    # Fail-closed API key resolution BEFORE creating app or scrubbing process environ.
+    resolve_server_api_key(server_cfg, environ=merged_env)
+    app = create_app(server_cfg, environ=merged_env)
+    scrub_server_environ(os.environ)
+    uvicorn.run(app, host=server_cfg.host, port=server_cfg.port)
     return 0
 
 
@@ -327,13 +391,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_snap.add_argument("--json", action="store_true", help="Print safe structured JSON summary.")
     p_snap.set_defaults(func=_cmd_snapshot)
 
-    p_srv = sub.add_parser("serve", help="Start authenticated Streamable HTTP MCP server.")
-    p_srv.add_argument("--dsh-root", default=None, help="Override DSH_ROOT.")
-    p_srv.add_argument("--data-dir", default=None, help="Override DSH_DATA_DIR.")
-    p_srv.add_argument("--profile", default=None, help="Override DSH_PROFILE_PATH.")
-    p_srv.add_argument("--host", default=None, help="Override INSPECTOR_HOST.")
-    p_srv.add_argument("--port", type=int, default=None, help="Override INSPECTOR_PORT.")
-    p_srv.add_argument("--env-file", default=None, help="Optional .env file outside DSH_ROOT.")
+    p_srv = sub.add_parser("serve", help="Start authenticated v0.2.0 Snapshot-first MCP server.")
+    p_srv.add_argument(
+        "--config",
+        default=None,
+        help="Path to v0.2.0 mcp_server YAML/JSON (or INSPECTOR_SERVER_CONFIG env).",
+    )
+    p_srv.add_argument("--host", default=None, help="Override configured listening host.")
+    p_srv.add_argument("--port", type=int, default=None, help="Override configured listening port.")
+    p_srv.add_argument("--env-file", default=None, help="Optional dedicated server env file (INSPECTOR_API_KEY only).")
+    # Deprecated v0.1.0 migration-trap flags: fail closed with split-config guidance.
+    p_srv.add_argument("--dsh-root", default=None, help=argparse.SUPPRESS)
+    p_srv.add_argument("--data-dir", default=None, help=argparse.SUPPRESS)
+    p_srv.add_argument("--profile", default=None, help=argparse.SUPPRESS)
     p_srv.set_defaults(func=_cmd_serve)
 
     return parser
