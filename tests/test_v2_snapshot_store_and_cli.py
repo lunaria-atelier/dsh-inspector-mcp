@@ -605,6 +605,8 @@ def test_persist_snapshot_same_id_retry_preserves_old_payload_on_index_failure_a
     store_d = _make_store(tmp_path / "case_d", max_snapshots=3, max_age_days=7)
     store_d.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
     missing_path = store_d.output_dir / f"{s1_id}.json"
+    if os.name != "posix":
+        os.chmod(missing_path, stat.S_IREAD | stat.S_IWRITE)
     missing_path.unlink()
     with monkeypatch.context() as m:
         m.setattr(SnapshotStore, "_atomic_write_bytes", _fail_index_write)
