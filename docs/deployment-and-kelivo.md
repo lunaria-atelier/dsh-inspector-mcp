@@ -16,7 +16,7 @@
 | `/etc/dsh-inspector/collector_profile.yaml` | `root:dsh-collector`（macOS `root:_dsh_collector`） | `0640` | 只读 | **禁止访问（`EACCES`）** |
 | `/etc/dsh-inspector/mcp_server.yaml` | `root:dsh-mcp`（macOS `root:_dsh_mcp`） | `0640` | 无须访问 | 只读 |
 | `/etc/dsh-inspector/mcp_server.env`（仅含 `INSPECTOR_API_KEY`） | `root:dsh-mcp`（macOS `root:_dsh_mcp`） | `0440` | **禁止访问（`EACCES`）** | 只读 |
-| `/var/lib/dsh-inspector/snapshots/` | `dsh-collector:dsh-snapshots` | `0750` | 读写（原子写入与清理） | **只读遍历（`r-x`，无写/建锁权）** |
+| `/var/lib/dsh-inspector/snapshots/` | `dsh-collector:dsh-snapshots` | `2750`（setgid） | 读写（原子写入与清理，新建文件自动归属 `dsh-snapshots`） | **只读遍历（`r-x`，无写/建锁权）** |
 | `/var/lib/dsh-inspector/snapshots/{index.json,snap_*.json}` | `dsh-collector:dsh-snapshots` | `0440` | 原子替换 | **只读（`r--`）** |
 | `/opt/dsh-inspector-mcp/` | `root:root`（macOS `root:wheel`） | `0755` | 只读执行 | 只读执行 |
 
@@ -48,11 +48,14 @@
 
 部署步骤（替换全部 `<PLACEHOLDER>` 后执行）：
 ```bash
+# 显式创建共享快照组与两个独立配置组（避免不同发行版 useradd 组默认行为差异）
 sudo groupadd --system dsh-snapshots
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid dsh-snapshots dsh-collector
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin --groups dsh-snapshots dsh-mcp
+sudo groupadd --system dsh-collector
+sudo groupadd --system dsh-mcp
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid dsh-collector --groups dsh-snapshots dsh-collector
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid dsh-mcp --groups dsh-snapshots dsh-mcp
 
-sudo install -d -m 0750 -o dsh-collector -g dsh-snapshots /var/lib/dsh-inspector/snapshots
+sudo install -d -m 2750 -o dsh-collector -g dsh-snapshots /var/lib/dsh-inspector/snapshots
 sudo install -d -m 0755 -o root -g root /etc/dsh-inspector
 sudo install -m 0640 -o root -g dsh-collector collector_profile.example.yaml /etc/dsh-inspector/collector_profile.yaml
 sudo install -m 0640 -o root -g dsh-mcp mcp_server.example.yaml /etc/dsh-inspector/mcp_server.yaml
@@ -82,12 +85,19 @@ sudo systemctl enable --now dsh-inspector-mcp.service
 - `com.lunaria-atelier.dsh-inspector.collector.plist`（`_dsh_collector:_dsh_snapshots`，`Umask=23` 即 `027`，`StartInterval=300`）
 - `com.lunaria-atelier.dsh-inspector.mcp.plist`（`_dsh_mcp:_dsh_snapshots`，`Umask=63` 即 `077`，通过 `0440` `--env-file` 注入 `INSPECTOR_API_KEY`，plist 本身不含任何密钥）
 
-部署要点（需宿主机管理员按 macOS `dscl` 创建低权限账号，详见 [Phase 3 实机验收清单](implementation/v0.2.0-phase3-traceability.md)）：
+部署要点（需宿主机管理员按 macOS `dscl` / `dseditgroup` 显式创建 `_dsh_snapshots`、`_dsh_collector`、`_dsh_mcp` 三个组及对应低权限账号，将 `_dsh_collector` 同时加入 `_dsh_collector` 与 `_dsh_snapshots`，将 `_dsh_mcp` 同时加入 `_dsh_mcp` 与 `_dsh_snapshots`，详见 [Phase 3 实机验收清单](implementation/v0.2.0-phase3-traceability.md)）：
 ```bash
-sudo install -d -m 0750 -o _dsh_collector -g _dsh_snapshots /var/lib/dsh-inspector/snapshots
+sudo install -d -m 2750 -o _dsh_collector -g _dsh_snapshots /var/lib/dsh-inspector/snapshots
 sudo install -d -m 0755 -o root -g wheel /var/log/dsh-inspector /etc/dsh-inspector
+sudo install -m 0640 -o root -g _dsh_collector collector_profile.example.yaml /etc/dsh-inspector/collector_profile.yaml
+sudo install -m 0640 -o root -g _dsh_mcp mcp_server.example.yaml /etc/dsh-inspector/mcp_server.yaml
+sudo install -m 0440 -o root -g _dsh_mcp .env.example /etc/dsh-inspector/mcp_server.env
 sudo install -m 0644 -o root -g wheel deploy/launchd/com.lunaria-atelier.dsh-inspector.*.plist /Library/LaunchDaemons/
 sudo plutil -lint /Library/LaunchDaemons/com.lunaria-atelier.dsh-inspector.*.plist
+
+# 加载前实机核验 launchd 组初始化（确保各自可读对应 0640/0440 配置且不触发 EACCES）
+sudo -u _dsh_collector id -Gn
+sudo -u _dsh_mcp id -Gn
 
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.lunaria-atelier.dsh-inspector.collector.plist
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.lunaria-atelier.dsh-inspector.mcp.plist
@@ -122,7 +132,7 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.lunaria-atelier.dsh-i
 ### 常见错误码
 - `ERR_SNAPSHOT_UNAVAILABLE`：尚无有效快照索引或全部历史快照暂时不可读；不会回退至 Live 模式。先执行 `dsh-inspector snapshot --config ... --json` 排查采集器。
 - `ERR_SNAPSHOT_CORRUPTED`：索引或载荷校验失败（篡改/大小或 SHA-256 不匹配/Schema 或安全审计失败）；保持 fail-closed。
-- `ERR_SNAPSHOT_SCHEMA_UNSUPPORTED`：遇到非 `0.2.x` 快照或索引版本；拒绝读取。
+- `ERR_SNAPSHOT_SCHEMA_UNSUPPORTED`：遇到非 `0.2.0` 快照或索引版本；拒绝读取。
 - `LegacyConfigMigrationError`（CLI 退出码 `1`）：使用了 v0.1.0 `--dsh-root`/`--profile` 参数或 `schema_version: "1.0"` 配置；请拆分为 v0.2.0 两个配置文件。
 - `401 Unauthorized`：检查 `Authorization: Bearer <INSPECTOR_API_KEY>`（长度 `>= 24`）。
 

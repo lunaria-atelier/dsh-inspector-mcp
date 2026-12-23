@@ -4,7 +4,13 @@
 <!--
   Template LaunchDaemon for the offline dsh-inspector Collector (v0.2.0).
   Replace all <PLACEHOLDER> entries before installation into /Library/LaunchDaemons/.
-  Recommended ownership/mode: root:wheel 0644.
+  Recommended ownership/mode:
+    - This plist: root:wheel 0644 (contains NO secrets)
+    - /etc/dsh-inspector/collector_profile.yaml: root:_dsh_collector 0640
+    - /var/lib/dsh-inspector/snapshots: _dsh_collector:_dsh_snapshots 2750 (files 0440)
+  Ensure Open Directory groups _dsh_collector and _dsh_snapshots both exist and
+  _dsh_collector is a member of both (so launchd initgroups grants read access
+  to collector_profile.yaml while primary GroupName=_dsh_snapshots owns snapshots).
   Never inject DSH credentials or INSPECTOR_API_KEY into this plist.
 -->
 <plist version="1.0">

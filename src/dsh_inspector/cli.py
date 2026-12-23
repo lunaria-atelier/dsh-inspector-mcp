@@ -7,41 +7,21 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import uvicorn
-
-from dsh_inspector.collectors import (
-    build_envelope,
-    collect_plugin_summary,
-    collect_prompt_pipeline,
-    collect_runtime_health,
-    collect_sanitized_config,
-    collect_topology,
-)
 from dsh_inspector.config import (
     ConfigError,
-    InspectorConfig,
     LegacyConfigMigrationError,
-    load_collector_profile_config,
     load_env_file,
     load_mcp_server_config,
     resolve_server_api_key,
     scrub_server_environ,
 )
-from dsh_inspector.contracts.common import SafeDiagnostic
 from dsh_inspector.contracts.config_models import McpServerConfig
-from dsh_inspector.discover import discover_profile, write_discovered_profile
-from dsh_inspector.native_collector import collect_architecture_snapshot
-from dsh_inspector.output_guard import OutputGuardError
-from dsh_inspector.profile import ProfileError, load_profile
-from dsh_inspector.safe_reader import SafeReader, SecurityViolationError
-from dsh_inspector.server import create_app
-from dsh_inspector.snapshot_store import (
-    SnapshotStore,
-    SnapshotStoreError,
-    SnapshotStoreLockError,
-)
+
+if TYPE_CHECKING:
+    from dsh_inspector.config import InspectorConfig
+    from dsh_inspector.snapshot_store import SnapshotStore
 
 _LEAK_AUDIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("vendor_sk", re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b")),
@@ -66,6 +46,8 @@ def _scan_for_leaks(serialized_output: str) -> list[str]:
 
 
 def _cmd_discover(args: argparse.Namespace) -> int:
+    from dsh_inspector.discover import discover_profile, write_discovered_profile
+
     dsh_root = Path(args.dsh_root)
     data_dir = Path(args.data_dir) if args.data_dir else None
     out_path = Path(args.out)
@@ -95,6 +77,17 @@ def _cmd_discover(args: argparse.Namespace) -> int:
 
 def run_dryrun_audit(config: InspectorConfig) -> dict[str, Any]:
     """Execute all 5 collectors locally and run automated secret-pattern leak checks."""
+    from dsh_inspector.collectors import (
+        build_envelope,
+        collect_plugin_summary,
+        collect_prompt_pipeline,
+        collect_runtime_health,
+        collect_sanitized_config,
+        collect_topology,
+    )
+    from dsh_inspector.profile import load_profile
+    from dsh_inspector.safe_reader import SafeReader
+
     config.validate_paths()
     profile = load_profile(config.profile_path)
     reader = SafeReader(
@@ -141,6 +134,8 @@ def run_dryrun_audit(config: InspectorConfig) -> dict[str, Any]:
 
 
 def _cmd_dryrun(args: argparse.Namespace) -> int:
+    from dsh_inspector.config import InspectorConfig
+
     env_file = Path(args.env_file) if args.env_file else None
     config = InspectorConfig.from_env(
         env_file=env_file,
@@ -189,6 +184,8 @@ def _best_effort_record_failure(
     store: SnapshotStore,
     summary_text: str,
 ) -> tuple[str, list[str]]:
+    from dsh_inspector.contracts.common import SafeDiagnostic
+
     diag = SafeDiagnostic(
         code="ERR_COMPONENT_COLLECTION_FAILED",
         severity="error",
@@ -207,6 +204,11 @@ def _best_effort_record_failure(
 
 
 def _cmd_snapshot(args: argparse.Namespace) -> int:
+    from dsh_inspector.config import load_collector_profile_config
+    from dsh_inspector.native_collector import collect_architecture_snapshot
+    from dsh_inspector.output_guard import OutputGuardError
+    from dsh_inspector.snapshot_store import SnapshotStore, SnapshotStoreLockError
+
     cfg_path = Path(args.config)
     collector_cfg = load_collector_profile_config(cfg_path)
     store = SnapshotStore.from_collector_config(collector_cfg)
@@ -342,6 +344,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             ) from None
 
     # Fail-closed API key resolution BEFORE creating app or scrubbing process environ.
+    import uvicorn
+
+    from dsh_inspector.server import create_app
+
     resolve_server_api_key(server_cfg, environ=merged_env)
     app = create_app(server_cfg, environ=merged_env)
     merged_env.clear()
@@ -417,22 +423,33 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+_KNOWN_CLI_ERROR_NAMES = frozenset(
+    {
+        "ProfileError",
+        "SecurityViolationError",
+        "SnapshotStoreError",
+        "SnapshotStoreLockError",
+        "SnapshotStoreLockTimeoutError",
+        "OutputGuardError",
+    }
+)
+
+
+def _is_known_cli_error(exc: BaseException) -> bool:
+    if isinstance(exc, (ConfigError, FileNotFoundError)):
+        return True
+    return any(cls.__name__ in _KNOWN_CLI_ERROR_NAMES for cls in type(exc).__mro__)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (
-        ConfigError,
-        ProfileError,
-        SecurityViolationError,
-        SnapshotStoreError,
-        OutputGuardError,
-        FileNotFoundError,
-    ) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
     except Exception as exc:
+        if _is_known_cli_error(exc):
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         if getattr(args, "command", None) == "snapshot" and getattr(args, "json", False):
             _emit_snapshot_summary(
                 {

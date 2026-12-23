@@ -72,6 +72,20 @@ def _make_store(store_dir: Path, *, max_snapshots: int = 10, lock_timeout_second
     )
 
 
+def _tamper_bytes(path: Path, data: bytes, *, preserve_times: tuple[int, int] | None = None) -> None:
+    orig_mode = stat.S_IMODE(path.stat().st_mode)
+    if os.name == "posix":
+        os.chmod(path, orig_mode | stat.S_IWUSR)
+    else:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    try:
+        path.write_bytes(data)
+        if preserve_times is not None:
+            os.utime(path, ns=preserve_times)
+    finally:
+        os.chmod(path, orig_mode)
+
+
 def _fail_diag() -> SafeDiagnostic:
     return SafeDiagnostic(
         code="ERR_COMPONENT_COLLECTION_FAILED",
@@ -124,11 +138,15 @@ def test_r_a_unreadable_latest_fallback_recovery_and_all_unreadable(
         reader.load_snapshot(s2_id, now=t0 + timedelta(minutes=6))
     assert ei_exp.value.code == "ERR_SNAPSHOT_UNAVAILABLE"
 
-    # list_snapshots agrees with load_snapshot(None) read-only fallback.
+    # list_snapshots agrees with load_snapshot(None) read-only fallback (including item freshness!).
     ls_resp = query_list_snapshots(reader, ListSnapshotsInput(limit=10), OutputGuard(), now=t0 + timedelta(minutes=6))
     assert ls_resp.ok is True
     assert ls_resp.envelope.data is not None
+    assert ls_resp.envelope.snapshot is not None
     assert ls_resp.envelope.data.latest_valid_snapshot_id == s1_id
+    assert ls_resp.envelope.snapshot.freshness == "stale_due_to_failed_refresh"
+    assert ls_resp.envelope.data.snapshots[0].snapshot_id == s1_id
+    assert ls_resp.envelope.data.snapshots[0].freshness == "stale_due_to_failed_refresh"
 
     # 2. Writer record_failed_attempt promotes verified-intact s1 to LKG while keeping s2 in history!
     idx_after = store.record_failed_attempt([_fail_diag()], attempted_at=t0 + timedelta(minutes=7))
@@ -349,13 +367,10 @@ def test_n_d_same_mtime_size_tamper_rejected_and_benchmark(tmp_path: Path) -> No
     snap_path = tamper_store.output_dir / f"{sid}.json"
     st_before = snap_path.stat()
     raw = snap_path.read_bytes()
-    # Flip a benign character while preserving exact byte length AND mtime/atime.
+    # Flip a benign character while preserving exact byte length AND mtime/atime (cross-platform 0440 safe).
     mutated = raw.replace(b'"Standard"', b'"Standerd"', 1)
     assert len(mutated) == len(raw)
-    if os.name != "posix":
-        os.chmod(snap_path, stat.S_IREAD | stat.S_IWRITE)
-    snap_path.write_bytes(mutated)
-    os.utime(snap_path, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+    _tamper_bytes(snap_path, mutated, preserve_times=(st_before.st_atime_ns, st_before.st_mtime_ns))
     with pytest.raises(OutputGuardError) as ei:
         tamper_store.load_snapshot(sid, now=t0)
     assert ei.value.code == "ERR_SNAPSHOT_CORRUPTED"
@@ -409,10 +424,12 @@ def test_deployment_templates_examples_and_workstation_leak_audit() -> None:
     assert "INSPECTOR_API_KEY" not in mcp_plist.get("EnvironmentVariables", {})
     assert "DSH_API_KEY" not in mcp_plist.get("EnvironmentVariables", {})
 
-    # 3. Validate Linux systemd templates contain required isolation directives.
+    # 3. Validate Linux systemd templates contain required isolation and group directives (H2).
     col_svc = (REPO_ROOT / "deploy" / "systemd" / "dsh-inspector-collector.service").read_text(encoding="utf-8")
     assert "PrivateNetwork=yes" in col_svc
     assert "User=dsh-collector" in col_svc
+    assert "Group=dsh-snapshots" in col_svc
+    assert "SupplementaryGroups=dsh-collector" in col_svc
     assert "UMask=0027" in col_svc
     assert "ReadWritePaths=/var/lib/dsh-inspector/snapshots" in col_svc
 
@@ -421,10 +438,17 @@ def test_deployment_templates_examples_and_workstation_leak_audit() -> None:
 
     mcp_svc = (REPO_ROOT / "deploy" / "systemd" / "dsh-inspector-mcp.service").read_text(encoding="utf-8")
     assert "User=dsh-mcp" in mcp_svc
+    assert "Group=dsh-mcp" in mcp_svc
+    assert "SupplementaryGroups=dsh-snapshots" in mcp_svc
     assert "ReadWritePaths=" not in mcp_svc
     assert "UnsetEnvironment=" in mcp_svc
     assert "InaccessiblePaths=<DSH_HOME_DIR>" in mcp_svc
     assert "ReadOnlyPaths=/var/lib/dsh-inspector/snapshots" in mcp_svc
+
+    deploy_doc = (REPO_ROOT / "docs" / "deployment-and-kelivo.md").read_text(encoding="utf-8")
+    assert "groupadd --system dsh-snapshots" in deploy_doc
+    assert "groupadd --system dsh-collector" in deploy_doc
+    assert "groupadd --system dsh-mcp" in deploy_doc
 
     # 4. Workstation path / username leak scan across all Phase 3 source, test, config & deploy files.
     user = getpass.getuser()

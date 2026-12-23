@@ -7,6 +7,10 @@ After=local-fs.target
 Type=oneshot
 User=dsh-collector
 Group=dsh-snapshots
+# Include dedicated dsh-collector config group so the collector can read
+# root:dsh-collector 0640 /etc/dsh-inspector/collector_profile.yaml while
+# still writing snapshots owned by dsh-collector:dsh-snapshots (0440).
+SupplementaryGroups=dsh-collector
 UMask=0027
 WorkingDirectory=/opt/dsh-inspector-mcp
 

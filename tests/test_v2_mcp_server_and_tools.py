@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -85,6 +86,30 @@ def _assert_frozen_response(tool: str, raw_json: str, *, max_chars: int = 12_000
     errors = list(Draft202012Validator(wrapper, registry=_frozen_registry()).iter_errors(payload))
     assert not errors, f"Frozen schema failed for {tool}: {errors[0].message}"
     return payload
+
+
+def _tamper_text(path: Path, text: str) -> None:
+    orig_mode = stat.S_IMODE(path.stat().st_mode)
+    if os.name == "posix":
+        os.chmod(path, orig_mode | stat.S_IWUSR)
+    else:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    try:
+        path.write_text(text, encoding="utf-8")
+    finally:
+        os.chmod(path, orig_mode)
+
+
+def _tamper_bytes(path: Path, data: bytes) -> None:
+    orig_mode = stat.S_IMODE(path.stat().st_mode)
+    if os.name == "posix":
+        os.chmod(path, orig_mode | stat.S_IWUSR)
+    else:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    try:
+        path.write_bytes(data)
+    finally:
+        os.chmod(path, orig_mode)
 
 
 def _make_store(store_dir: Path, *, max_snapshots: int = 10) -> SnapshotStore:
@@ -424,16 +449,20 @@ async def test_snapshot_mode_isolation_degradation_and_no_live_fallback(
     assert lkg_resp["snapshot"]["freshness"] == "stale_due_to_failed_refresh"
     assert any(w["code"] == "WARN_SNAPSHOT_STALE_REFRESH_FAILED" for w in lkg_resp["warnings"])
 
-    # Corrupt index -> ERR_SNAPSHOT_CORRUPTED
+    # Corrupt index -> ERR_SNAPSHOT_CORRUPTED (cross-platform 0440 safe)
     idx_path = store_dir / "index.json"
-    idx_path.write_text("{broken json", encoding="utf-8")
+    _tamper_text(idx_path, "{broken json")
     corrupt_resp = await _call_tool_json(mcp_ttl, "get_dsh_topology", {})
     assert corrupt_resp["error"]["code"] == "ERR_SNAPSHOT_CORRUPTED"
 
-    # Unsupported schema version -> ERR_SNAPSHOT_SCHEMA_UNSUPPORTED
-    idx_path.write_text('{"schema_version":"0.1.0"}', encoding="utf-8")
+    # Unsupported schema version (0.1.0 AND 0.2.1!) -> ERR_SNAPSHOT_SCHEMA_UNSUPPORTED
+    _tamper_text(idx_path, '{"schema_version":"0.1.0"}')
     unsup_resp = await _call_tool_json(mcp_ttl, "list_snapshots", {})
     assert unsup_resp["error"]["code"] == "ERR_SNAPSHOT_SCHEMA_UNSUPPORTED"
+
+    _tamper_text(idx_path, '{"schema_version":"0.2.1"}')
+    unsup_021_resp = await _call_tool_json(mcp_ttl, "list_snapshots", {})
+    assert unsup_021_resp["error"]["code"] == "ERR_SNAPSHOT_SCHEMA_UNSUPPORTED"
 
 
 @pytest.mark.asyncio
@@ -517,7 +546,12 @@ def test_cli_serve_scrubs_dsh_credentials_and_rejects_live_non_loopback(tmp_path
     probe_code = (
         "import json, os, sys, uvicorn; "
         "captured = {}; "
-        "uvicorn.run = lambda app, host, port: captured.update(keys=sorted(os.environ.keys()), host=host, port=port); "
+        "uvicorn.run = lambda app, host, port: captured.update("
+        "keys=sorted(os.environ.keys()), host=host, port=port, "
+        "bad_mods=[m for m in ('dsh_inspector.native_collector', 'dsh_inspector.safe_reader', "
+        "'dsh_inspector.process_probe', 'dsh_inspector.discover', 'dsh_inspector.allowlist', "
+        "'dsh_inspector.cordis_yaml', 'dsh_inspector.collectors', 'dsh_inspector.profile') if m in sys.modules]"
+        "); "
         "from dsh_inspector.cli import main; "
         f"rc = main(['serve', '--config', {str(cfg_path)!r}]); "
         "print(json.dumps({'rc': rc, **captured}))"
@@ -533,6 +567,8 @@ def test_cli_serve_scrubs_dsh_credentials_and_rejects_live_non_loopback(tmp_path
     assert proc.returncode == 0, proc.stderr
     data = json.loads(proc.stdout.strip().splitlines()[-1])
     assert data["rc"] == 0
+    # P1: Real CLI serve entrypoint MUST NOT eagerly import collector/raw-reading modules.
+    assert data["bad_mods"] == []
     for forbidden in ("DSH_API_KEY", "OPENAI_API_KEY", "PROMPT_MODE", "INSPECTOR_API_KEY"):
         assert forbidden not in data["keys"]
 
@@ -743,3 +779,275 @@ async def test_p3_l1_l2_n2_n5_auth_ws_rotation_imports_and_prompt_cap(
     assert pp_resp.ok is True and pp_resp.envelope.data is not None
     assert len(pp_resp.envelope.data.variables) == 128
     assert any(w.code == "WARN_RESPONSE_TRUNCATED" for w in pp_resp.envelope.warnings)
+
+
+def test_h1_index_payload_identity_and_metadata_consistency_and_021_rejected(tmp_path: Path) -> None:
+    """H1: Reject A/B payload swaps, metadata mismatches, inconsistent indexes, and 0.2.1 payloads."""
+    from dsh_inspector.snapshot_store import sha256_digest
+
+    store_dir = tmp_path / "h1_store"
+    store = _make_store(store_dir, max_snapshots=5)
+    t0 = datetime(2026, 12, 23, 10, 0, 0, tzinfo=timezone.utc)
+    sa_id = "snap_20261223T100000Z_0000000000a1"
+    sb_id = "snap_20261223T100500Z_0000000000b2"
+    sa = _load_normal_snap(sa_id, "2026-12-23T10:00:00Z")
+    sb = _load_normal_snap(sb_id, "2026-12-23T10:05:00Z")
+    sb["environment"]["installation"]["dsh_version"] = "0.9.9"
+    store.persist_snapshot(sa, now=t0)
+    store.persist_snapshot(sb, now=t0 + timedelta(minutes=5))
+
+    reader = SnapshotReader(store_dir)
+    # Warm cache with B first so we also prove cache key cannot be tricked by identical (sha256, size).
+    assert reader.load_snapshot(sb_id, now=t0 + timedelta(minutes=6)).snapshot.header.snapshot_id == sb_id
+
+    idx_path = store_dir / "index.json"
+    orig_idx_bytes = idx_path.read_bytes()
+    sa_path = store_dir / f"{sa_id}.json"
+    sb_bytes = (store_dir / f"{sb_id}.json").read_bytes()
+
+    # 1. Exact H1 repro: overwrite A.json with B's bytes & sync A's digest/size in index.json.
+    _tamper_bytes(sa_path, sb_bytes)
+    idx_data = json.loads(orig_idx_bytes.decode("utf-8"))
+    for entry in idx_data["history"]:
+        if entry["snapshot_id"] == sa_id:
+            entry["sha256"] = sha256_digest(sb_bytes)
+            entry["byte_size"] = len(sb_bytes)
+    _tamper_text(idx_path, json.dumps(idx_data))
+
+    with pytest.raises(OutputGuardError) as ei_swap:
+        reader.load_snapshot(sa_id, now=t0 + timedelta(minutes=6))
+    assert ei_swap.value.code == "ERR_SNAPSHOT_CORRUPTED"
+    # Read-only inspect_verified_history also MUST NOT treat swapped A as verified_intact.
+    hist = reader.inspect_verified_history(now=t0 + timedelta(minutes=6))
+    assert [e.snapshot_id for e in hist.verified_entries] == [sb_id]
+
+    # 2. Metadata mismatch on valid B payload (tampered dsh_version in index.json).
+    bad_meta_idx = json.loads(orig_idx_bytes.decode("utf-8"))
+    for entry in bad_meta_idx["history"]:
+        if entry["snapshot_id"] == sb_id:
+            entry["dsh_version"] = "0.1.0"
+    _tamper_text(idx_path, json.dumps(bad_meta_idx))
+    with pytest.raises(OutputGuardError) as ei_meta:
+        reader.load_snapshot(sb_id, now=t0 + timedelta(minutes=6))
+    assert ei_meta.value.code == "ERR_SNAPSHOT_CORRUPTED"
+
+    # 3. Inconsistent SnapshotStoreIndex cases: duplicate ID, dangling latest, previous == latest, bad last_attempt.
+    dup_idx = json.loads(orig_idx_bytes.decode("utf-8"))
+    dup_idx["history"].append(copy.deepcopy(dup_idx["history"][0]))
+    _tamper_text(idx_path, json.dumps(dup_idx))
+    with pytest.raises(OutputGuardError) as ei_dup:
+        reader.load_index()
+    assert ei_dup.value.code == "ERR_SNAPSHOT_CORRUPTED"
+
+    dangling_idx = json.loads(orig_idx_bytes.decode("utf-8"))
+    dangling_idx["latest_valid_snapshot_id"] = "snap_20261223T109999Z_ffffffffffff"
+    _tamper_text(idx_path, json.dumps(dangling_idx))
+    with pytest.raises(OutputGuardError) as ei_dang:
+        reader.load_index()
+    assert ei_dang.value.code == "ERR_SNAPSHOT_CORRUPTED"
+
+    same_prev_idx = json.loads(orig_idx_bytes.decode("utf-8"))
+    same_prev_idx["previous_valid_snapshot_id"] = same_prev_idx["latest_valid_snapshot_id"]
+    _tamper_text(idx_path, json.dumps(same_prev_idx))
+    with pytest.raises(OutputGuardError) as ei_prev:
+        reader.load_index()
+    assert ei_prev.value.code == "ERR_SNAPSHOT_CORRUPTED"
+
+    bad_attempt_idx = json.loads(orig_idx_bytes.decode("utf-8"))
+    bad_attempt_idx["last_attempt"]["snapshot_id"] = None
+    _tamper_text(idx_path, json.dumps(bad_attempt_idx))
+    with pytest.raises(OutputGuardError) as ei_att:
+        reader.load_index()
+    assert ei_att.value.code == "ERR_SNAPSHOT_CORRUPTED"
+
+    # 4. Payload with schema_version 0.2.1 returns ERR_SNAPSHOT_SCHEMA_UNSUPPORTED (not CORRUPTED).
+    v021_payload = json.loads(sb_bytes.decode("utf-8"))
+    v021_payload["schema_version"] = "0.2.1"
+    v021_bytes = json.dumps(v021_payload, separators=(",", ":")).encode("utf-8")
+    _tamper_bytes(store_dir / f"{sb_id}.json", v021_bytes)
+    v021_idx = json.loads(orig_idx_bytes.decode("utf-8"))
+    for entry in v021_idx["history"]:
+        if entry["snapshot_id"] == sb_id:
+            entry["sha256"] = sha256_digest(v021_bytes)
+            entry["byte_size"] = len(v021_bytes)
+    _tamper_text(idx_path, json.dumps(v021_idx))
+    with pytest.raises(OutputGuardError) as ei_ver:
+        reader.load_snapshot(sb_id, now=t0 + timedelta(minutes=6))
+    assert ei_ver.value.code == "ERR_SNAPSHOT_SCHEMA_UNSUPPORTED"
+
+
+def test_p1_hard_truncation_warnings_and_untruncated_diff_summary_counts(tmp_path: Path) -> None:
+    """P1: Hard caps across topology, config, plugin_summary, and compare_snapshots emit WARN_RESPONSE_TRUNCATED."""
+    from dsh_inspector.contracts.mcp_tools import (
+        CompareSnapshotsInput,
+        GetDshTopologyInput,
+        GetPluginSummaryInput,
+        GetSanitizedConfigInput,
+    )
+    from dsh_inspector.output_guard import OutputGuard
+    from dsh_inspector.snapshot_diff import compute_snapshot_diff_with_warnings
+    from dsh_inspector.snapshot_queries import (
+        query_compare_snapshots,
+        query_dsh_topology,
+        query_plugin_summary,
+        query_sanitized_config,
+    )
+    from dsh_inspector.snapshot_store import LoadedSnapshotView
+
+    store_dir = tmp_path / "cap_store"
+    store = _make_store(store_dir)
+    t0 = datetime(2026, 12, 23, 11, 0, 0, tzinfo=timezone.utc)
+    s1_id = "snap_20261223T110000Z_0000000000e1"
+    s2_id = "snap_20261223T110500Z_0000000000e2"
+    store.persist_snapshot(_load_normal_snap(s1_id, "2026-12-23T11:00:00Z"), now=t0)
+    store.persist_snapshot(_load_normal_snap(s2_id, "2026-12-23T11:05:00Z"), now=t0 + timedelta(minutes=5))
+
+    reader = SnapshotReader(store_dir)
+    v1 = reader.load_snapshot(s1_id, now=t0 + timedelta(minutes=6))
+    v2 = reader.load_snapshot(s2_id, now=t0 + timedelta(minutes=6))
+    guard = OutputGuard(max_chars=24000)
+
+    def _clone_snap(snap: Any, **updates: Any) -> Any:
+        fields = {f: getattr(snap, f) for f in snap.__class__.model_fields}
+        fields.update(updates)
+        return snap.model_construct(**fields)
+
+    # 1. get_dsh_topology: >100 bundles and >100 presets each emit WARN_RESPONSE_TRUNCATED.
+    b0 = v1.snapshot.bundles[0]
+    p0 = v1.snapshot.presets[0]
+    many_bundles = [b0.model_copy(update={"bundle_name": f"@f/b-{i:03d}", "order_index": i}) for i in range(105)]
+    snap_topo_b = _clone_snap(v1.snapshot, bundles=many_bundles, presets=[p0], plugin_instances=[])
+    topo_resp_b = query_dsh_topology(
+        LoadedSnapshotView(snapshot=snap_topo_b, meta=v1.meta, warnings=(), index=v1.index),
+        GetDshTopologyInput(),
+        guard,
+    )
+    assert topo_resp_b.ok is True and topo_resp_b.envelope.data is not None
+    assert len(topo_resp_b.envelope.data.bundles) == 100
+    assert any(w.code == "WARN_RESPONSE_TRUNCATED" and "bundles" in w.summary for w in topo_resp_b.envelope.warnings)
+
+    many_presets = [p0.model_copy(update={"preset_id": f"p-{i:03d}", "order": i}) for i in range(105)]
+    snap_topo_p = _clone_snap(v1.snapshot, bundles=[b0], presets=many_presets, plugin_instances=[])
+    topo_resp_p = query_dsh_topology(
+        LoadedSnapshotView(snapshot=snap_topo_p, meta=v1.meta, warnings=(), index=v1.index),
+        GetDshTopologyInput(),
+        guard,
+    )
+    assert topo_resp_p.ok is True and topo_resp_p.envelope.data is not None
+    assert len(topo_resp_p.envelope.data.presets_roster) == 100
+    assert any(w.code == "WARN_RESPONSE_TRUNCATED" and "presets" in w.summary for w in topo_resp_p.envelope.warnings)
+
+    # 2. get_sanitized_config: >64 layers and >50 presets each emit WARN_RESPONSE_TRUNCATED.
+    ly0 = v1.snapshot.composition_layers[0]
+    many_layers = [ly0.model_copy(update={"layer_id": f"ly-{i:03d}", "layer_order": i}) for i in range(70)]
+    snap_cfg_ly = _clone_snap(v1.snapshot, composition_layers=many_layers, presets=[], loader_rows=[])
+    cfg_resp_ly = query_sanitized_config(
+        LoadedSnapshotView(snapshot=snap_cfg_ly, meta=v1.meta, warnings=(), index=v1.index),
+        GetSanitizedConfigInput(scope="all"),
+        guard,
+    )
+    assert cfg_resp_ly.ok is True and cfg_resp_ly.envelope.data is not None
+    assert len(cfg_resp_ly.envelope.data.layer_stack) == 64
+    assert any(
+        w.code == "WARN_RESPONSE_TRUNCATED" and "composition layers" in w.summary
+        for w in cfg_resp_ly.envelope.warnings
+    )
+
+    slim_presets = [
+        p0.model_copy(
+            update={
+                "preset_id": f"pr-{i:03d}",
+                "tool_policy": p0.tool_policy.model_copy(
+                    update={
+                        "mounted_tool_rows": [],
+                        "denied_global_tools": [],
+                        "shadowed_tools": [],
+                        "include_sources": [],
+                        "tool_order": [],
+                    }
+                ),
+            }
+        )
+        for i in range(55)
+    ]
+    snap_cfg_pr = _clone_snap(v1.snapshot, composition_layers=[ly0], presets=slim_presets, loader_rows=[])
+    cfg_resp_pr = query_sanitized_config(
+        LoadedSnapshotView(snapshot=snap_cfg_pr, meta=v1.meta, warnings=(), index=v1.index),
+        GetSanitizedConfigInput(scope="all"),
+        guard,
+    )
+    assert cfg_resp_pr.ok is True and cfg_resp_pr.envelope.data is not None
+    assert len(cfg_resp_pr.envelope.data.presets_policy) == 50
+    assert any(
+        w.code == "WARN_RESPONSE_TRUNCATED" and "preset policies" in w.summary
+        for w in cfg_resp_pr.envelope.warnings
+    )
+
+    # 3. get_plugin_summary: 70 mounted instances -> capped at 64 + WARN_RESPONSE_TRUNCATED.
+    inst0 = next(i for i in v1.snapshot.plugin_instances if i.package_name == "@fictional-org/dsh-diagram-helper")
+    slim_inst = inst0.model_copy(update={"observation": inst0.observation.model_copy(update={"evidence": []})})
+    many_insts = [
+        slim_inst.model_copy(
+            update={
+                "static_instance_key": f"inst:row-{i:03d}",
+                "canonical_row_path": f"row-{i:03d}",
+            }
+        )
+        for i in range(70)
+    ]
+    snap_ps = _clone_snap(v1.snapshot, plugin_instances=many_insts)
+    ps_resp = query_plugin_summary(
+        LoadedSnapshotView(snapshot=snap_ps, meta=v1.meta, warnings=(), index=v1.index),
+        GetPluginSummaryInput(target="@fictional-org/dsh-diagram-helper"),
+        guard,
+    )
+    assert ps_resp.ok is True and ps_resp.envelope.data is not None
+    assert 0 < len(ps_resp.envelope.data.mounted_instances) <= 64
+    assert any(w.code == "WARN_RESPONSE_TRUNCATED" for w in ps_resp.envelope.warnings)
+
+    # 4. compare_snapshots: 70 added presets & 70 newly incompatible pkgs -> untruncated summary_counts + WARN_RESPONSE_TRUNCATED.
+    pkg0 = v2.snapshot.packages[0]
+    incompat_pkgs = [
+        pkg0.model_copy(
+            update={
+                "package_key": f"k-{i:03d}",
+                "package_name": f"@f/inc-{i:03d}",
+                "manifest": pkg0.manifest.model_copy(
+                    update={
+                        "version_compatibility": pkg0.manifest.version_compatibility.model_copy(
+                            update={"status": "incompatible"}
+                        )
+                    }
+                ),
+            }
+        )
+        for i in range(70)
+    ]
+    snap_base = _clone_snap(v1.snapshot, presets=[], packages=[])
+    snap_target = _clone_snap(
+        v2.snapshot,
+        presets=[p0.model_copy(update={"preset_id": f"np-{i:03d}"}) for i in range(70)],
+        packages=incompat_pkgs,
+    )
+    diff, diff_warns = compute_snapshot_diff_with_warnings(snap_base, snap_target, sections=["version", "presets"])
+    assert len(diff.preset_diff.added) == 64
+    assert diff.summary_counts.presets_changed == 70
+    assert len(diff.version_diff.newly_incompatible) == 64
+    assert diff.summary_counts.newly_incompatible_packages == 70
+    assert any(w.code == "WARN_RESPONSE_TRUNCATED" and "added presets" in w.summary for w in diff_warns)
+    assert any(w.code == "WARN_RESPONSE_TRUNCATED" and "newly incompatible" in w.summary for w in diff_warns)
+
+    # Also verify query_compare_snapshots surfaces those truncation warnings in the envelope.
+    views = {
+        s1_id: LoadedSnapshotView(snapshot=snap_base, meta=v1.meta, warnings=(), index=v1.index),
+        s2_id: LoadedSnapshotView(snapshot=snap_target, meta=v2.meta, warnings=(), index=v2.index),
+    }
+    cmp_resp = query_compare_snapshots(
+        lambda sid: views[sid],
+        CompareSnapshotsInput(base_snapshot_id=s1_id, target_snapshot_id=s2_id, sections=["version", "presets"]),
+        guard,
+    )
+    assert cmp_resp.ok is True and cmp_resp.envelope.data is not None
+    assert cmp_resp.envelope.data.summary_counts.presets_changed == 70
+    assert cmp_resp.envelope.data.summary_counts.newly_incompatible_packages == 70
+    assert any(w.code == "WARN_RESPONSE_TRUNCATED" for w in cmp_resp.envelope.warnings)

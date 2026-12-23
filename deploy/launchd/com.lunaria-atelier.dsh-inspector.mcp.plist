@@ -8,8 +8,10 @@
     - This plist: root:wheel 0644 (contains NO secrets)
     - /etc/dsh-inspector/mcp_server.env: root:_dsh_mcp 0440 (contains ONLY INSPECTOR_API_KEY)
     - /etc/dsh-inspector/mcp_server.yaml: root:_dsh_mcp 0640
-    - /var/lib/dsh-inspector/snapshots: _dsh_collector:_dsh_snapshots 0750 (files 0440)
-  Ensure _dsh_mcp is NOT in the group that owns DSH directories and receives EACCES on raw DSH paths.
+    - /var/lib/dsh-inspector/snapshots: _dsh_collector:_dsh_snapshots 2750 (files 0440)
+  Ensure Open Directory groups _dsh_mcp and _dsh_snapshots both exist and _dsh_mcp
+  is a member of both (verify launchd initgroups can read mcp_server.yaml / mcp_server.env),
+  and ensure _dsh_mcp is NOT in the group that owns DSH directories (receives EACCES on raw DSH paths).
 -->
 <plist version="1.0">
 <dict>

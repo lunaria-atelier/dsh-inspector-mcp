@@ -218,7 +218,55 @@ _sha256_digest = sha256_digest
 
 
 def _is_supported_schema_version(ver: Any) -> bool:
-    return isinstance(ver, str) and ver.startswith("0.2.")
+    return ver == "0.2.0"
+
+
+def _entry_cache_key(entry: SnapshotHistoryEntry) -> tuple[Any, ...]:
+    return (
+        entry.snapshot_id,
+        entry.collected_at,
+        entry.ttl_seconds,
+        entry.completeness,
+        entry.target_fingerprint,
+        entry.dsh_version,
+        entry.sha256,
+        entry.byte_size,
+    )
+
+
+def _validate_index_consistency(idx: SnapshotStoreIndex) -> bool:
+    """Verify SnapshotStoreIndex internal pointer, uniqueness, and attempt consistency."""
+    seen_ids: set[str] = set()
+    seen_filenames: set[str] = set()
+    for entry in idx.history:
+        if entry.filename != f"{entry.snapshot_id}.json":
+            return False
+        if entry.snapshot_id in seen_ids or entry.filename in seen_filenames:
+            return False
+        seen_ids.add(entry.snapshot_id)
+        seen_filenames.add(entry.filename)
+
+    if idx.latest_valid_snapshot_id is not None and idx.latest_valid_snapshot_id not in seen_ids:
+        return False
+    if idx.previous_valid_snapshot_id is not None:
+        if idx.latest_valid_snapshot_id is None:
+            return False
+        if idx.previous_valid_snapshot_id not in seen_ids:
+            return False
+        if idx.previous_valid_snapshot_id == idx.latest_valid_snapshot_id:
+            return False
+
+    outcome = idx.last_attempt.outcome
+    attempt_sid = idx.last_attempt.snapshot_id
+    if outcome in ("succeeded", "partial_saved"):
+        if attempt_sid is None or attempt_sid not in seen_ids:
+            return False
+    elif outcome in ("failed_kept_previous", "failed_no_valid_snapshot"):
+        if attempt_sid is not None:
+            return False
+        if outcome == "failed_no_valid_snapshot" and idx.latest_valid_snapshot_id is not None:
+            return False
+    return True
 
 
 def _append_corruption_diagnostics(
@@ -438,7 +486,7 @@ def _verify_bytes_against_entry(
     entry: SnapshotHistoryEntry,
     *,
     need_model: bool,
-    verified_digests: OrderedDict[tuple[str, int], bool] | None = None,
+    verified_digests: OrderedDict[tuple[Any, ...], bool] | None = None,
     cache_lock: threading.Lock | None = None,
 ) -> _EntryCheckResult:
     actual_size = len(raw_bytes)
@@ -448,7 +496,7 @@ def _verify_bytes_against_entry(
     if actual_sha != entry.sha256:
         return _EntryCheckResult(state="confirmed_corrupt")
 
-    cache_key = (actual_sha, actual_size)
+    cache_key = _entry_cache_key(entry)
     if not need_model and verified_digests is not None and cache_lock is not None:
         with cache_lock:
             if cache_key in verified_digests:
@@ -468,6 +516,18 @@ def _verify_bytes_against_entry(
         model = ArchitectureSnapshot.model_validate(parsed)
     except ValidationError:
         return _EntryCheckResult(state="confirmed_corrupt")
+
+    # Enforce strict index <-> payload identity and redundant metadata consistency (H1).
+    if (
+        model.header.snapshot_id != entry.snapshot_id
+        or model.header.collected_at != entry.collected_at
+        or model.header.ttl_seconds != entry.ttl_seconds
+        or model.completeness != entry.completeness
+        or model.header.target_fingerprint != entry.target_fingerprint
+        or model.environment.installation.dsh_version != entry.dsh_version
+    ):
+        return _EntryCheckResult(state="confirmed_corrupt")
+
     # Audit the parsed JSON tree directly (avoids redundant model_dump traversal; N-D).
     if audit_payload_safety(parsed):
         return _EntryCheckResult(state="confirmed_corrupt")
@@ -493,7 +553,7 @@ class SnapshotReader:
     ) -> None:
         self.snapshot_dir = Path(snapshot_dir).resolve(strict=False)
         self._output_guard = output_guard or OutputGuard()
-        self._verified_digests: OrderedDict[tuple[str, int], bool] = OrderedDict()
+        self._verified_digests: OrderedDict[tuple[Any, ...], bool] = OrderedDict()
         self._cache_lock = threading.Lock()
 
     @classmethod
@@ -509,8 +569,8 @@ class SnapshotReader:
     def index_path(self) -> Path:
         return self.snapshot_dir / INDEX_FILENAME
 
-    def _record_verified_digest(self, sha256_digest: str, byte_size: int) -> None:
-        key = (sha256_digest, byte_size)
+    def _record_verified_entry(self, entry: SnapshotHistoryEntry) -> None:
+        key = _entry_cache_key(entry)
         with self._cache_lock:
             self._verified_digests[key] = True
             self._verified_digests.move_to_end(key)
@@ -583,6 +643,11 @@ class SnapshotReader:
                 "ERR_SNAPSHOT_CORRUPTED",
                 "Snapshot index failed contract validation.",
             ) from None
+        if not _validate_index_consistency(idx):
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot index failed internal consistency validation.",
+            )
         if audit_payload_safety(raw):
             raise OutputGuardError(
                 "ERR_SNAPSHOT_CORRUPTED",
@@ -1029,7 +1094,7 @@ class SnapshotStore:
                     os.chmod(target_path, self._file_mode)
                 else:
                     os.chmod(target_path, self._file_mode)
-                self._reader._record_verified_digest(entry.sha256, entry.byte_size)
+                self._reader._record_verified_entry(entry)
                 recovered += 1
             except OSError:
                 continue
@@ -1166,6 +1231,11 @@ class SnapshotStore:
     def _write_index_atomic(self, index: SnapshotStoreIndex) -> None:
         dumped = index.model_dump(by_alias=True)
         validated = SnapshotStoreIndex.model_validate(dumped)
+        if not _validate_index_consistency(validated):
+            raise OutputGuardError(
+                "ERR_SNAPSHOT_CORRUPTED",
+                "Snapshot store index failed internal consistency validation.",
+            )
         findings = audit_payload_safety(dumped)
         if findings:
             raise OutputGuardError(
@@ -1396,7 +1466,7 @@ class SnapshotStore:
                                 pass
                 raise
 
-            self._reader._record_verified_digest(digest, len(raw_bytes))
+            self._reader._record_verified_entry(new_entry)
 
             backup_removed = False
             if backup_path is not None and backup_path.exists():

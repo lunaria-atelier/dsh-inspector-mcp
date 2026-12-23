@@ -55,7 +55,7 @@ from dsh_inspector.output_guard import (
     decode_pagination_cursor,
     paginate_sequence,
 )
-from dsh_inspector.snapshot_diff import compute_snapshot_diff
+from dsh_inspector.snapshot_diff import compute_snapshot_diff_with_warnings
 from dsh_inspector.snapshot_store import LoadedSnapshotView, SnapshotReader, _parse_utc
 
 _LOG_LEVEL_RANK: dict[str, int] = {"INFO": 10, "WARN": 20, "ERROR": 30, "CRITICAL": 40}
@@ -160,7 +160,7 @@ def query_dsh_topology(
         scope=_TOPOLOGY_CURSOR_SCOPE,
     )
 
-    bundles_sorted = sorted(
+    bundles_all = sorted(
         (
             TopologyBundleItem(
                 bundle_name=b.bundle_name,
@@ -172,9 +172,10 @@ def query_dsh_topology(
             for b in snap.bundles
         ),
         key=lambda b: (b.order_index, b.bundle_name),
-    )[:100]
+    )
+    bundles_sorted = bundles_all[:100]
 
-    presets_sorted = sorted(
+    presets_all = sorted(
         (
             TopologyPresetRosterItem(
                 preset_id=p.preset_id,
@@ -191,7 +192,8 @@ def query_dsh_topology(
             p.order if p.order is not None else 0,
             p.preset_id,
         ),
-    )[:100]
+    )
+    presets_sorted = presets_all[:100]
 
     instances_sorted = sorted(
         (
@@ -239,6 +241,26 @@ def query_dsh_topology(
                     f"Returned {pagination.returned_count} of {pagination.total_count} plugin instances; "
                     "pass next_cursor to fetch the next page."
                 ),
+            )
+        )
+    if len(bundles_all) > len(bundles_sorted):
+        extra_warnings.append(
+            SafeDiagnostic(
+                code="WARN_RESPONSE_TRUNCATED",
+                severity="warning",
+                component="bundles_and_packages",
+                logical_target=snap_id,
+                summary=f"Returned {len(bundles_sorted)} of {len(bundles_all)} bundles (capped at 100).",
+            )
+        )
+    if len(presets_all) > len(presets_sorted):
+        extra_warnings.append(
+            SafeDiagnostic(
+                code="WARN_RESPONSE_TRUNCATED",
+                severity="warning",
+                component="loader_tree_and_presets",
+                logical_target=snap_id,
+                summary=f"Returned {len(presets_sorted)} of {len(presets_all)} presets (capped at 100).",
             )
         )
 
@@ -324,7 +346,7 @@ def query_sanitized_config(
             for layer in snap.composition_layers
         ),
         key=lambda layer: (layer.layer_order, layer.layer_id),
-    )[:64]
+    )
 
     rows_sorted = sorted(snap.loader_rows, key=lambda r: r.canonical_row_path)
     presets_sorted = sorted(snap.presets, key=lambda p: p.preset_id)
@@ -487,6 +509,21 @@ def query_sanitized_config(
             )
         )
 
+    capped_layers = selected_layers[:64]
+    if len(selected_layers) > len(capped_layers):
+        extra_warnings.append(
+            SafeDiagnostic(
+                code="WARN_RESPONSE_TRUNCATED",
+                severity="warning",
+                component="profile_composition",
+                logical_target=scope_resolved,
+                summary=(
+                    f"Returned {len(capped_layers)} of {len(selected_layers)} composition layers "
+                    "(capped at 64)."
+                ),
+            )
+        )
+
     preset_policy_items = [
         SanitizedConfigPresetPolicyItem(
             preset_id=p.preset_id,
@@ -495,10 +532,23 @@ def query_sanitized_config(
         )
         for p in selected_presets[:50]
     ]
+    if len(selected_presets) > len(preset_policy_items):
+        extra_warnings.append(
+            SafeDiagnostic(
+                code="WARN_RESPONSE_TRUNCATED",
+                severity="warning",
+                component="loader_tree_and_presets",
+                logical_target=scope_resolved,
+                summary=(
+                    f"Returned {len(preset_policy_items)} of {len(selected_presets)} preset policies "
+                    "(capped at 50)."
+                ),
+            )
+        )
 
     data = GetSanitizedConfigData(
         scope_resolved=scope_resolved,
-        layer_stack=selected_layers[:64],
+        layer_stack=capped_layers,
         rows=row_items,
         presets_policy=preset_policy_items,
     )
@@ -783,7 +833,7 @@ def query_plugin_summary(
                 )
             ),
             key=lambda i: i.canonical_row_path,
-        )[:64]
+        )
         if (
             subpath_filter is not None
             and not mounted_instances
@@ -816,9 +866,24 @@ def query_plugin_summary(
             )
         )
 
+    capped_instances = mounted_instances[:64]
+    if len(mounted_instances) > len(capped_instances):
+        extra_warnings.append(
+            SafeDiagnostic(
+                code="WARN_RESPONSE_TRUNCATED",
+                severity="warning",
+                component="bundles_and_packages",
+                logical_target=pkg.package_name,
+                summary=(
+                    f"Returned {len(capped_instances)} of {len(mounted_instances)} mounted instances "
+                    "(capped at 64)."
+                ),
+            )
+        )
+
     data = GetPluginSummaryData(
         package=pkg,
-        mounted_instances=mounted_instances[:64],
+        mounted_instances=capped_instances,
         readme_excerpt=ReadmeExcerptInfo(
             availability=readme_avail,  # type: ignore[arg-type]
             content=None,
@@ -838,13 +903,18 @@ def _item_freshness(
     *,
     effective_latest_id: str | None,
     last_attempt_outcome: str,
+    degraded_from_unreadable: bool,
+    active_lkg_freshness: FreshnessStatus | None,
     now_dt: datetime,
 ) -> FreshnessStatus:
-    if entry.snapshot_id == effective_latest_id and last_attempt_outcome in (
-        "failed_kept_previous",
-        "failed_no_valid_snapshot",
-    ):
-        return "stale_due_to_failed_refresh"
+    if entry.snapshot_id == effective_latest_id:
+        if active_lkg_freshness is not None:
+            return active_lkg_freshness
+        if degraded_from_unreadable or last_attempt_outcome in (
+            "failed_kept_previous",
+            "failed_no_valid_snapshot",
+        ):
+            return "stale_due_to_failed_refresh"
     age_seconds = max(0, int((now_dt - _parse_utc(entry.collected_at)).total_seconds()))
     if age_seconds > entry.ttl_seconds:
         return "stale_ttl_expired"
@@ -868,6 +938,24 @@ def query_list_snapshots(
 
     history_view = reader.inspect_verified_history(now=now_dt)
     index = history_view.index
+
+    active_meta = None
+    active_warnings: tuple[SafeDiagnostic, ...] = ()
+    if history_view.effective_latest_snapshot_id is not None:
+        try:
+            active_view = reader.load_snapshot(None, now=now_dt)
+            active_meta = active_view.meta
+            active_warnings = active_view.warnings
+        except OutputGuardError:
+            active_meta = None
+
+    active_lkg_freshness: FreshnessStatus | None = (
+        active_meta.freshness
+        if active_meta is not None and active_meta.snapshot_id == history_view.effective_latest_snapshot_id
+        else None
+    )
+    degraded_from_unreadable = bool(history_view.unreadable_snapshot_ids)
+
     entries_sorted = sorted(
         history_view.verified_entries,
         key=lambda e: (e.collected_at, e.snapshot_id),
@@ -882,6 +970,8 @@ def query_list_snapshots(
                 e,
                 effective_latest_id=history_view.effective_latest_snapshot_id,
                 last_attempt_outcome=index.last_attempt.outcome,
+                degraded_from_unreadable=degraded_from_unreadable,
+                active_lkg_freshness=active_lkg_freshness,
                 now_dt=now_dt,
             ),
             target_fingerprint=e.target_fingerprint,
@@ -899,16 +989,6 @@ def query_list_snapshots(
         tool="list_snapshots",
         scope=_LIST_SNAPSHOTS_CURSOR_SCOPE,
     )
-
-    active_meta = None
-    active_warnings: tuple[SafeDiagnostic, ...] = ()
-    if history_view.effective_latest_snapshot_id is not None:
-        try:
-            active_view = reader.load_snapshot(None, now=now_dt)
-            active_meta = active_view.meta
-            active_warnings = active_view.warnings
-        except OutputGuardError:
-            active_meta = None
 
     extra_warnings: list[SafeDiagnostic] = []
     if pagination.has_more:
@@ -948,7 +1028,7 @@ def query_compare_snapshots(
 ) -> GuardedResponse:
     base_view = load_by_id(inp.base_snapshot_id)
     target_view = load_by_id(inp.target_snapshot_id)
-    diff = compute_snapshot_diff(
+    diff, diff_warnings = compute_snapshot_diff_with_warnings(
         base_view.snapshot,
         target_view.snapshot,
         sections=inp.sections,
@@ -957,7 +1037,7 @@ def query_compare_snapshots(
         "compare_snapshots",
         diff,
         snapshot=target_view.meta,
-        warnings=_merge_warnings(base_view.warnings, target_view.warnings),
+        warnings=_merge_warnings(base_view.warnings, target_view.warnings, diff_warnings),
     )
 
 

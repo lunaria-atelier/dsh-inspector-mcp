@@ -17,6 +17,7 @@ from dsh_inspector.contracts.common import (
     SAFE_CONFIG_KEY_EXCEPTIONS,
     SAFE_CONFIG_KEY_FORBID_PATTERN,
     SAFE_CONFIG_KEY_PATTERN,
+    SafeDiagnostic,
 )
 from dsh_inspector.contracts.diff import (
     BundleDiff,
@@ -131,7 +132,7 @@ def _presets_by_id(snapshot: ArchitectureSnapshot) -> dict[str, PresetRecord]:
     return {preset.preset_id: preset for preset in snapshot.presets}
 
 
-def _changed_allowlisted_keys(base_row: LoaderRowRecord, target_row: LoaderRowRecord) -> list[str]:
+def _changed_allowlisted_keys(base_row: LoaderRowRecord, target_row: LoaderRowRecord) -> tuple[list[str], int]:
     base_fields = base_row.whitelisted_config.allowed_fields
     target_fields = target_row.whitelisted_config.allowed_fields
     all_keys = set(base_fields.keys()) | set(target_fields.keys())
@@ -143,7 +144,7 @@ def _changed_allowlisted_keys(base_row: LoaderRowRecord, target_row: LoaderRowRe
             changed.append(key)
         elif _canonical_json_digest(base_fields[key]) != _canonical_json_digest(target_fields[key]):
             changed.append(key)
-    return changed[:64]
+    return changed[:64], len(changed)
 
 
 def _shadowed_tools_signature(preset: PresetRecord) -> dict[str, tuple[str, str, str | None]]:
@@ -163,16 +164,29 @@ def _strip_shadow_signature(entry: Any) -> tuple[tuple[tuple[str, str, str], ...
     return strips, shadows
 
 
-def compute_snapshot_diff(
+def compute_snapshot_diff_with_warnings(
     base: ArchitectureSnapshot,
     target: ArchitectureSnapshot,
     *,
     sections: Sequence[DiffSectionName] | None = None,
-) -> SnapshotDiff:
-    """Compute a deterministic, metadata-only structural diff between two snapshots."""
+) -> tuple[SnapshotDiff, list[SafeDiagnostic]]:
+    """Compute deterministic metadata-only diff with full summary counts and truncation warnings."""
     active_sections: frozenset[DiffSectionName] = (
         frozenset(sections) if sections is not None else ALL_DIFF_SECTIONS
     )
+    truncation_warnings: list[SafeDiagnostic] = []
+
+    def _warn_cap(component: Any, logical_target: str, returned: int, total: int, label: str) -> None:
+        if total > returned:
+            truncation_warnings.append(
+                SafeDiagnostic(
+                    code="WARN_RESPONSE_TRUNCATED",
+                    severity="warning",
+                    component=component,
+                    logical_target=logical_target,
+                    summary=f"Returned {returned} of {total} {label} (capped at {returned}).",
+                )
+            )
 
     identical_fingerprint = base.header.target_fingerprint == target.header.target_fingerprint
 
@@ -195,11 +209,16 @@ def compute_snapshot_diff(
         dsh_to = target.environment.installation.dsh_version
         base_incompat = _incompatible_packages_map(base)
         target_incompat = _incompatible_packages_map(target)
+        newly_incompat_names = sorted(set(target_incompat.keys()) - set(base_incompat.keys()))
+        resolved_incompat_all = sorted(set(base_incompat.keys()) - set(target_incompat.keys()))
         newly_incompat = [
             NewlyIncompatiblePackage(package_name=name, engines_dsh=target_incompat[name])
-            for name in sorted(set(target_incompat.keys()) - set(base_incompat.keys()))[:64]
+            for name in newly_incompat_names[:64]
         ]
-        resolved_incompat = sorted(set(base_incompat.keys()) - set(target_incompat.keys()))[:64]
+        resolved_incompat = resolved_incompat_all[:64]
+        _warn_cap("installation", "version_diff", len(newly_incompat), len(newly_incompat_names), "newly incompatible packages")
+        _warn_cap("installation", "version_diff", len(resolved_incompat), len(resolved_incompat_all), "resolved incompatible packages")
+        newly_incompat_total = len(newly_incompat_names)
         version_diff = VersionDiff(
             dsh_version_from=dsh_from,
             dsh_version_to=dsh_to,
@@ -208,6 +227,7 @@ def compute_snapshot_diff(
             resolved_incompatible=resolved_incompat,
         )
     else:
+        newly_incompat_total = 0
         version_diff = VersionDiff(
             dsh_version_from=base.environment.installation.dsh_version,
             dsh_version_to=target.environment.installation.dsh_version,
@@ -221,12 +241,12 @@ def compute_snapshot_diff(
     if "bundles" in active_sections:
         b_map = _bundles_by_name(base)
         t_map = _bundles_by_name(target)
-        b_added = sorted(set(t_map.keys()) - set(b_map.keys()))[:128]
-        b_removed = sorted(set(b_map.keys()) - set(t_map.keys()))[:128]
+        b_added_all = sorted(set(t_map.keys()) - set(b_map.keys()))
+        b_removed_all = sorted(set(b_map.keys()) - set(t_map.keys()))
         b_reordered: list[BundleReorderedItem] = []
         b_origin_ver: list[BundleOriginOrVersionChange] = []
-        changed_bundles_set.update(b_added)
-        changed_bundles_set.update(b_removed)
+        changed_bundles_set.update(b_added_all)
+        changed_bundles_set.update(b_removed_all)
         for name in sorted(set(b_map.keys()) & set(t_map.keys())):
             old_b = b_map[name]
             new_b = t_map[name]
@@ -253,11 +273,19 @@ def compute_snapshot_diff(
                     )
                 )
                 changed_bundles_set.add(name)
+        b_added = b_added_all[:128]
+        b_removed = b_removed_all[:128]
+        b_reordered_out = b_reordered[:128]
+        b_origin_out = b_origin_ver[:128]
+        _warn_cap("bundles_and_packages", "bundle_diff", len(b_added), len(b_added_all), "added bundles")
+        _warn_cap("bundles_and_packages", "bundle_diff", len(b_removed), len(b_removed_all), "removed bundles")
+        _warn_cap("bundles_and_packages", "bundle_diff", len(b_reordered_out), len(b_reordered), "reordered bundles")
+        _warn_cap("bundles_and_packages", "bundle_diff", len(b_origin_out), len(b_origin_ver), "origin/version-changed bundles")
         bundle_diff = BundleDiff(
             added=b_added,
             removed=b_removed,
-            reordered=b_reordered[:128],
-            origin_or_version_changed=b_origin_ver[:128],
+            reordered=b_reordered_out,
+            origin_or_version_changed=b_origin_out,
         )
     else:
         bundle_diff = BundleDiff(
@@ -272,12 +300,12 @@ def compute_snapshot_diff(
     if "loader_rows" in active_sections:
         br = _rows_by_path(base)
         tr = _rows_by_path(target)
-        r_added = sorted(set(tr.keys()) - set(br.keys()))[:256]
-        r_removed = sorted(set(br.keys()) - set(tr.keys()))[:256]
+        r_added_all = sorted(set(tr.keys()) - set(br.keys()))
+        r_removed_all = sorted(set(br.keys()) - set(tr.keys()))
         r_state: list[LoaderRowStateChange] = []
         r_override: list[LoaderRowOverrideChange] = []
-        changed_rows_set.update(r_added)
-        changed_rows_set.update(r_removed)
+        changed_rows_set.update(r_added_all)
+        changed_rows_set.update(r_removed_all)
         for path in sorted(set(br.keys()) & set(tr.keys())):
             old_r = br[path]
             new_r = tr[path]
@@ -292,7 +320,8 @@ def compute_snapshot_diff(
                     )
                 )
                 changed_rows_set.add(path)
-            changed_keys = _changed_allowlisted_keys(old_r, new_r)
+            changed_keys, changed_keys_total = _changed_allowlisted_keys(old_r, new_r)
+            _warn_cap("loader_tree_and_presets", path, len(changed_keys), changed_keys_total, "changed allowlisted keys")
             if (
                 old_r.winning_config_layer != new_r.winning_config_layer
                 or old_r.overridden_by_layers != new_r.overridden_by_layers
@@ -307,11 +336,19 @@ def compute_snapshot_diff(
                     )
                 )
                 changed_rows_set.add(path)
+        r_added = r_added_all[:256]
+        r_removed = r_removed_all[:256]
+        r_state_out = r_state[:256]
+        r_override_out = r_override[:256]
+        _warn_cap("loader_tree_and_presets", "loader_row_diff", len(r_added), len(r_added_all), "added loader rows")
+        _warn_cap("loader_tree_and_presets", "loader_row_diff", len(r_removed), len(r_removed_all), "removed loader rows")
+        _warn_cap("loader_tree_and_presets", "loader_row_diff", len(r_state_out), len(r_state), "state-changed loader rows")
+        _warn_cap("loader_tree_and_presets", "loader_row_diff", len(r_override_out), len(r_override), "override-changed loader rows")
         loader_row_diff = LoaderRowDiff(
             added=r_added,
             removed=r_removed,
-            state_changed=r_state[:256],
-            override_changed=r_override[:256],
+            state_changed=r_state_out,
+            override_changed=r_override_out,
         )
     else:
         loader_row_diff = LoaderRowDiff(
@@ -326,11 +363,11 @@ def compute_snapshot_diff(
     if "presets" in active_sections:
         bp = _presets_by_id(base)
         tp = _presets_by_id(target)
-        p_added = sorted(set(tp.keys()) - set(bp.keys()))[:64]
-        p_removed = sorted(set(bp.keys()) - set(tp.keys()))[:64]
+        p_added_all = sorted(set(tp.keys()) - set(bp.keys()))
+        p_removed_all = sorted(set(bp.keys()) - set(tp.keys()))
         p_changed: list[PresetPolicyChange] = []
-        changed_presets_set.update(p_added)
-        changed_presets_set.update(p_removed)
+        changed_presets_set.update(p_added_all)
+        changed_presets_set.update(p_removed_all)
         for pid in sorted(set(bp.keys()) & set(tp.keys())):
             old_p = bp[pid]
             new_p = tp[pid]
@@ -343,26 +380,42 @@ def compute_snapshot_diff(
             old_scoped = {s.canonical_row_path for s in old_p.scoped_plugins}
             new_scoped = {s.canonical_row_path for s in new_p.scoped_plugins}
 
-            mounted_added = sorted(new_mounted - old_mounted)[:64]
-            mounted_removed = sorted(old_mounted - new_mounted)[:64]
-            denied_added = sorted(new_denied - old_denied)[:64]
-            denied_removed = sorted(old_denied - new_denied)[:64]
-            shadowed_changed = sorted(
+            mounted_added_all = sorted(new_mounted - old_mounted)
+            mounted_removed_all = sorted(old_mounted - new_mounted)
+            denied_added_all = sorted(new_denied - old_denied)
+            denied_removed_all = sorted(old_denied - new_denied)
+            shadowed_changed_all = sorted(
                 t
                 for t in (set(old_shadow.keys()) | set(new_shadow.keys()))
                 if old_shadow.get(t) != new_shadow.get(t)
-            )[:64]
-            scoped_added = sorted(new_scoped - old_scoped)[:64]
-            scoped_removed = sorted(old_scoped - new_scoped)[:64]
+            )
+            scoped_added_all = sorted(new_scoped - old_scoped)
+            scoped_removed_all = sorted(old_scoped - new_scoped)
+
+            mounted_added = mounted_added_all[:64]
+            mounted_removed = mounted_removed_all[:64]
+            denied_added = denied_added_all[:64]
+            denied_removed = denied_removed_all[:64]
+            shadowed_changed = shadowed_changed_all[:64]
+            scoped_added = scoped_added_all[:64]
+            scoped_removed = scoped_removed_all[:64]
+
+            _warn_cap("loader_tree_and_presets", f"preset:{pid}", len(mounted_added), len(mounted_added_all), "added mounted tools")
+            _warn_cap("loader_tree_and_presets", f"preset:{pid}", len(mounted_removed), len(mounted_removed_all), "removed mounted tools")
+            _warn_cap("loader_tree_and_presets", f"preset:{pid}", len(denied_added), len(denied_added_all), "added denied global tools")
+            _warn_cap("loader_tree_and_presets", f"preset:{pid}", len(denied_removed), len(denied_removed_all), "removed denied global tools")
+            _warn_cap("loader_tree_and_presets", f"preset:{pid}", len(shadowed_changed), len(shadowed_changed_all), "shadowed tool changes")
+            _warn_cap("loader_tree_and_presets", f"preset:{pid}", len(scoped_added), len(scoped_added_all), "added scoped plugins")
+            _warn_cap("loader_tree_and_presets", f"preset:{pid}", len(scoped_removed), len(scoped_removed_all), "removed scoped plugins")
 
             if (
-                mounted_added
-                or mounted_removed
-                or denied_added
-                or denied_removed
-                or shadowed_changed
-                or scoped_added
-                or scoped_removed
+                mounted_added_all
+                or mounted_removed_all
+                or denied_added_all
+                or denied_removed_all
+                or shadowed_changed_all
+                or scoped_added_all
+                or scoped_removed_all
             ):
                 p_changed.append(
                     PresetPolicyChange(
@@ -377,10 +430,16 @@ def compute_snapshot_diff(
                     )
                 )
                 changed_presets_set.add(pid)
+        p_added = p_added_all[:64]
+        p_removed = p_removed_all[:64]
+        p_changed_out = p_changed[:64]
+        _warn_cap("loader_tree_and_presets", "preset_diff", len(p_added), len(p_added_all), "added presets")
+        _warn_cap("loader_tree_and_presets", "preset_diff", len(p_removed), len(p_removed_all), "removed presets")
+        _warn_cap("loader_tree_and_presets", "preset_diff", len(p_changed_out), len(p_changed), "policy-changed presets")
         preset_diff = PresetDiff(
             added=p_added,
             removed=p_removed,
-            policy_changed=p_changed[:64],
+            policy_changed=p_changed_out,
         )
     else:
         preset_diff = PresetDiff(added=[], removed=[], policy_changed=[])
@@ -395,6 +454,8 @@ def compute_snapshot_diff(
             (e.row_path, e.service_name, e.plane, e.direction)
             for e in target.dependencies.cordis_service_edges
         }
+        c_added_all = sorted(target_cordis - base_cordis)
+        c_removed_all = sorted(base_cordis - target_cordis)
         c_added = [
             CordisServiceDiffEdge(
                 row_path=item[0],
@@ -402,7 +463,7 @@ def compute_snapshot_diff(
                 plane=item[2],
                 direction=item[3],
             )
-            for item in sorted(target_cordis - base_cordis)[:128]
+            for item in c_added_all[:128]
         ]
         c_removed = [
             CordisServiceDiffEdge(
@@ -411,8 +472,10 @@ def compute_snapshot_diff(
                 plane=item[2],
                 direction=item[3],
             )
-            for item in sorted(base_cordis - target_cordis)[:128]
+            for item in c_removed_all[:128]
         ]
+        _warn_cap("dependencies", "dependency_diff", len(c_added), len(c_added_all), "added cordis service edges")
+        _warn_cap("dependencies", "dependency_diff", len(c_removed), len(c_removed_all), "removed cordis service edges")
         base_npm = {
             (e.from_package, e.to_package, e.kind, e.version_range)
             for e in base.dependencies.npm_package_edges
@@ -430,7 +493,7 @@ def compute_snapshot_diff(
             npm_edges_removed_count=npm_removed_count,
         )
         dependencies_changed_count = (
-            len(c_added) + len(c_removed) + npm_added_count + npm_removed_count
+            len(c_added_all) + len(c_removed_all) + npm_added_count + npm_removed_count
         )
     else:
         dependency_diff = DependencyDiff(
@@ -457,10 +520,10 @@ def compute_snapshot_diff(
         for ctx in target.prompt_pipeline.contexts:
             target_ctxs.setdefault(ctx.context_name, set()).add(_strip_shadow_signature(ctx))
 
-        sec_added = sorted(set(target_secs.keys()) - set(base_secs.keys()))[:64]
-        sec_removed = sorted(set(base_secs.keys()) - set(target_secs.keys()))[:64]
-        ctx_added = sorted(set(target_ctxs.keys()) - set(base_ctxs.keys()))[:64]
-        ctx_removed = sorted(set(base_ctxs.keys()) - set(target_ctxs.keys()))[:64]
+        sec_added_all = sorted(set(target_secs.keys()) - set(base_secs.keys()))
+        sec_removed_all = sorted(set(base_secs.keys()) - set(target_secs.keys()))
+        ctx_added_all = sorted(set(target_ctxs.keys()) - set(base_ctxs.keys()))
+        ctx_removed_all = sorted(set(base_ctxs.keys()) - set(target_ctxs.keys()))
 
         strip_shadow_changed: set[str] = set()
         for name in set(base_secs.keys()) & set(target_secs.keys()):
@@ -469,7 +532,19 @@ def compute_snapshot_diff(
         for name in set(base_ctxs.keys()) & set(target_ctxs.keys()):
             if base_ctxs[name] != target_ctxs[name]:
                 strip_shadow_changed.add(name)
-        strip_shadow_list = sorted(strip_shadow_changed)[:64]
+        strip_shadow_all = sorted(strip_shadow_changed)
+
+        sec_added = sec_added_all[:64]
+        sec_removed = sec_removed_all[:64]
+        ctx_added = ctx_added_all[:64]
+        ctx_removed = ctx_removed_all[:64]
+        strip_shadow_list = strip_shadow_all[:64]
+
+        _warn_cap("prompt_pipeline", "prompt_diff", len(sec_added), len(sec_added_all), "added prompt sections")
+        _warn_cap("prompt_pipeline", "prompt_diff", len(sec_removed), len(sec_removed_all), "removed prompt sections")
+        _warn_cap("prompt_pipeline", "prompt_diff", len(ctx_added), len(ctx_added_all), "added prompt contexts")
+        _warn_cap("prompt_pipeline", "prompt_diff", len(ctx_removed), len(ctx_removed_all), "removed prompt contexts")
+        _warn_cap("prompt_pipeline", "prompt_diff", len(strip_shadow_list), len(strip_shadow_all), "scope strip/shadow changes")
 
         prompt_diff = PromptDiff(
             sections_added=sec_added,
@@ -479,11 +554,11 @@ def compute_snapshot_diff(
             scope_strips_or_shadows_changed=strip_shadow_list,
         )
         prompt_changed_count = (
-            len(sec_added)
-            + len(sec_removed)
-            + len(ctx_added)
-            + len(ctx_removed)
-            + len(strip_shadow_list)
+            len(sec_added_all)
+            + len(sec_removed_all)
+            + len(ctx_added_all)
+            + len(ctx_removed_all)
+            + len(strip_shadow_all)
         )
     else:
         prompt_diff = PromptDiff(
@@ -502,10 +577,10 @@ def compute_snapshot_diff(
         presets_changed=len(changed_presets_set),
         dependencies_changed=dependencies_changed_count,
         prompt_entries_changed=prompt_changed_count,
-        newly_incompatible_packages=len(version_diff.newly_incompatible),
+        newly_incompatible_packages=newly_incompat_total,
     )
 
-    return SnapshotDiff(
+    diff = SnapshotDiff(
         base_snapshot_id=base.header.snapshot_id,
         target_snapshot_id=target.header.snapshot_id,
         base_collected_at=base.header.collected_at,
@@ -519,6 +594,18 @@ def compute_snapshot_diff(
         dependency_diff=dependency_diff,
         prompt_diff=prompt_diff,
     )
+    return diff, truncation_warnings
 
 
-__all__ = ["ALL_DIFF_SECTIONS", "compute_snapshot_diff"]
+def compute_snapshot_diff(
+    base: ArchitectureSnapshot,
+    target: ArchitectureSnapshot,
+    *,
+    sections: Sequence[DiffSectionName] | None = None,
+) -> SnapshotDiff:
+    """Compute a deterministic, metadata-only structural diff between two snapshots."""
+    diff, _ = compute_snapshot_diff_with_warnings(base, target, sections=sections)
+    return diff
+
+
+__all__ = ["ALL_DIFF_SECTIONS", "compute_snapshot_diff", "compute_snapshot_diff_with_warnings"]
