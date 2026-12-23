@@ -1,0 +1,24 @@
+# dsh-inspector-mcp v0.2.0 MCP Server 配置模板（Snapshot-first 低权限只读消费侧）
+# 请将本文件部署至 /etc/dsh-inspector/mcp_server.yaml（权限 0640，owner root:dsh-mcp）
+#
+# 安全要求：
+# - 默认 mode: "snapshot"，allow_live_mode: false，不得包含 live_target_config_path。
+# - MCP Server 不得读取 DSH 原始目录，不得继承 DSH 凭据环境变量。
+# - 鉴权密钥通过独立受控环境变量 INSPECTOR_API_KEY 提供（>= 24 字符，fail-closed）。
+
+schema_version: "0.2.0"
+config_kind: "mcp_server"
+mode: "snapshot"
+allow_live_mode: false
+host: "127.0.0.1"
+port: 8765
+
+auth:
+  api_key_env: "INSPECTOR_API_KEY"
+  min_key_length: 24
+  fail_closed: true
+
+snapshot_reader:
+  snapshot_dir: "/var/lib/dsh-inspector/snapshots"
+  max_response_chars: 12000
+  reject_corrupted: true

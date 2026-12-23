@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template LaunchDaemon for the low-privilege Snapshot-first MCP Server (v0.2.0).
+  Replace all <PLACEHOLDER> entries before installation into /Library/LaunchDaemons/.
+  Recommended ownership/mode:
+    - This plist: root:wheel 0644 (contains NO secrets)
+    - /etc/dsh-inspector/mcp_server.env: root:_dsh_mcp 0440 (contains ONLY INSPECTOR_API_KEY)
+    - /etc/dsh-inspector/mcp_server.yaml: root:_dsh_mcp 0640
+    - /var/lib/dsh-inspector/snapshots: _dsh_collector:_dsh_snapshots 2750 (files 0440)
+  Ensure Open Directory groups _dsh_mcp and _dsh_snapshots both exist and _dsh_mcp
+  is a member of both (verify launchd initgroups can read mcp_server.yaml / mcp_server.env),
+  and ensure _dsh_mcp is NOT in the group that owns DSH directories (receives EACCES on raw DSH paths).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.lunaria-atelier.dsh-inspector.mcp</string>
+  <key>UserName</key>
+  <string>_dsh_mcp</string>
+  <key>GroupName</key>
+  <string>_dsh_snapshots</string>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>WorkingDirectory</key>
+  <string>/opt/dsh-inspector-mcp</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/dsh-inspector-mcp/.venv/bin/dsh-inspector</string>
+    <string>serve</string>
+    <string>--config</string>
+    <string>/etc/dsh-inspector/mcp_server.yaml</string>
+    <string>--env-file</string>
+    <string>/etc/dsh-inspector/mcp_server.env</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/usr/bin:/bin</string>
+    <key>LC_ALL</key>
+    <string>C</string>
+    <key>PYTHONDONTWRITEBYTECODE</key>
+    <string>1</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>/var/log/dsh-inspector/mcp.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/dsh-inspector/mcp.err.log</string>
+</dict>
+</plist>

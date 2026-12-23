@@ -25,10 +25,13 @@ from dsh_inspector.collectors import (
     collect_topology,
 )
 from dsh_inspector.config import InspectorConfig
+from dsh_inspector.contracts.config_models import McpServerConfig, SnapshotStoreConfig
+from dsh_inspector.contracts.schema_export import default_frozen_proposal_dir
 from dsh_inspector.discover import discover_profile, write_discovered_profile
 from dsh_inspector.profile import DshProfile, load_profile
 from dsh_inspector.safe_reader import SafeReader
 from dsh_inspector.server import create_app
+from dsh_inspector.snapshot_store import SnapshotStore
 
 EXPECTED_TOOLS = {
     "get_dsh_topology",
@@ -37,6 +40,7 @@ EXPECTED_TOOLS = {
     "get_runtime_health",
     "get_plugin_summary",
 }
+EXPECTED_V2_TOOLS = EXPECTED_TOOLS | {"list_snapshots", "compare_snapshots"}
 
 DECOY_SECRETS = (
     "sk-dotenvsecret1234567890abcdef",
@@ -258,24 +262,51 @@ def _find_free_port() -> int:
 
 @pytest.mark.asyncio
 async def test_streamable_http_mcp_end_to_end(
-    mock_dsh_root: Path,
-    mock_profile_path: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.delenv("HTTP_PROXY", raising=False)
     monkeypatch.delenv("ALL_PROXY", raising=False)
 
+    examples_dir = default_frozen_proposal_dir() / "examples"
+    sample_snap = json.loads((examples_dir / "01-normal-snapshot.json").read_text(encoding="utf-8"))
+    store_dir = tmp_path / "e2e_store"
+    store = SnapshotStore(
+        SnapshotStoreConfig(
+            output_dir=str(store_dir),
+            ttl_seconds=3600,
+            max_snapshots=5,
+            max_age_days=7,
+            file_mode_octal="0440",
+        )
+    )
+    snap_id = sample_snap["header"]["snapshot_id"]
+    assert store.persist_snapshot(sample_snap).outcome == "succeeded"
+
     port = _find_free_port()
     token = "e2e-test-bearer-token-987654"
-    cfg = InspectorConfig(
-        dsh_root=mock_dsh_root,
-        profile_path=mock_profile_path,
-        host="127.0.0.1",
-        port=port,
-        api_key=token,
+    cfg = McpServerConfig.model_validate(
+        {
+            "schema_version": "0.2.0",
+            "config_kind": "mcp_server",
+            "mode": "snapshot",
+            "allow_live_mode": False,
+            "host": "127.0.0.1",
+            "port": port,
+            "auth": {
+                "api_key_env": "INSPECTOR_API_KEY",
+                "min_key_length": 24,
+                "fail_closed": True,
+            },
+            "snapshot_reader": {
+                "snapshot_dir": str(store_dir),
+                "max_response_chars": 12000,
+                "reject_corrupted": True,
+            },
+        }
     )
-    app = create_app(cfg)
+    app = create_app(cfg, environ={"INSPECTOR_API_KEY": token})
     uv_config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
     server = uvicorn.Server(uv_config)
     server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
@@ -305,14 +336,19 @@ async def test_streamable_http_mcp_end_to_end(
 
                 tools_result = await session.list_tools()
                 tool_names = {t.name for t in tools_result.tools}
-                assert tool_names == EXPECTED_TOOLS
+                assert tool_names == EXPECTED_V2_TOOLS
 
                 calls = [
                     ("get_dsh_topology", {}),
-                    ("get_sanitized_config", {"scope": "all"}),
+                    ("get_sanitized_config", {"scope": "summary"}),
                     ("get_prompt_pipeline", {}),
-                    ("get_runtime_health", {"lines": 30, "level": "WARN"}),
-                    ("get_plugin_summary", {"plugin_name": "router_guard"}),
+                    ("get_runtime_health", {"limit": 20, "min_level": "WARN"}),
+                    ("get_plugin_summary", {"target": "@fictional-org/dsh-diagram-helper"}),
+                    ("list_snapshots", {"limit": 10}),
+                    (
+                        "compare_snapshots",
+                        {"base_snapshot_id": snap_id, "target_snapshot_id": snap_id},
+                    ),
                 ]
                 for name, arguments in calls:
                     result = await session.call_tool(name, arguments=arguments)
@@ -321,13 +357,16 @@ async def test_streamable_http_mcp_end_to_end(
                     raw_text = result.content[0].text
                     assert len(raw_text) <= 12_000
                     envelope = json.loads(raw_text)
-                    assert {"collected_at", "truncated", "warnings", "data"} <= set(envelope.keys())
+                    assert envelope["ok"] is True
+                    assert envelope["tool"] == name
+                    assert envelope["truncation"]["serialized_chars"] == len(raw_text)
                     _assert_no_decoys(envelope)
 
-                # Verify traversal call returns structured error envelope without leaking data.
-                bad = await session.call_tool("get_plugin_summary", arguments={"plugin_name": "../.env"})
+                # Verify traversal call returns structured v0.2.0 error envelope without leaking data.
+                bad = await session.call_tool("get_plugin_summary", arguments={"target": "../.env"})
                 bad_env = json.loads(bad.content[0].text)
-                assert bad_env["data"]["error"] == "invalid_plugin_name"
+                assert bad_env["ok"] is False
+                assert bad_env["error"]["code"] == "ERR_INVALID_PARAMETER"
                 _assert_no_decoys(bad_env)
     finally:
         server.should_exit = True

@@ -1,28 +1,29 @@
 # dsh-inspector-mcp
 
-面向 **DeepSeek Harness (DSH)** 的**完全独立、非侵入式、只读**架构分析 MCP Server，通过 **Streamable HTTP**（`stateless_http=True`）暴露 5 个高语义密度的观测工具，供 Kelivo 等外部客户端挂载给“架构分析 Agent”使用，在不干扰主会话、不污染主 Agent 上下文的前提下随时诊断与总结 DSH 的架构状态。
+面向 **DeepSeek Harness (DSH)** 的**完全独立、非侵入式、Snapshot-first 只读**架构分析 MCP Server，通过 **Streamable HTTP**（`stateless_http=True`）暴露冻结契约定义的 **7 个只读观测工具**，供 Kelivo 等外部客户端挂载给“架构分析 Agent”使用，在不干扰主会话、不访问 DSH 原始目录、不污染主 Agent 上下文的前提下诊断与演进追踪 DSH 架构状态。
+
+> 当前包版本仍保持 `0.1.0`（v0.2.0 处于待发布/Review 阶段；请参见 [CHANGELOG.md](CHANGELOG.md) `## [Unreleased]`）。
 
 ---
 
-## 核心安全边界（P0 红线）
+## 核心安全边界（v0.2.0 Snapshot-first）
 
-- **物理只读与零入侵**：部署在 `DSH_ROOT` 之外的独立目录；绝不修改、写入或格式化 `DSH_ROOT` / `DSH_DATA_DIR` 下任何文件；`discover --out` 拒绝写入受保护目录；Git 状态探测强制携带 `--no-optional-locks` 且绝不返回 diff 内容。
-- **路径隔离与硬编码不可覆盖黑名单**：所有文件访问统一经由 `SafeReader`，强制校验 `Path.resolve()` 位于 `DSH_ROOT` 或 `DSH_DATA_DIR` 内（防 `../` 穿越与软链接逃逸），并在解析前后双重拦截 `.env*`、`*secret*`、`*credential*`、`*private*`、`*.pem`、`*.key`、`*.p12`、`*.sqlite*`、`*.db` 以及聊天历史/私密记忆目录——即使 `dsh_profile.yaml` 错误填入也无法绕过。
-- **零通用工具**：仅注册固定的 **5** 个高语义只读工具，严禁暴露 `read_file`、`list_dir`、`search_files`、`run_shell` 或任何写操作/运维动作。
-- **服务端前置多层脱敏与结构化占位符**：所有响应在离开 MCP 服务端前完成白名单提取、敏感键名匹配、值特征正则、URL/Webhook 掩码、高熵字符串兜底与日志聊天 Body 剥离：
-  - 已配置敏感值：`[REDACTED:configured, len=<N>]`
-  - 空值：`[EMPTY]`
-  - 敏感 URL / Webhook / DSN：`[REDACTED_URL:scheme://host/path/<masked>]`
-  - 高熵疑似密钥（`>= 32` 字符）：`[REDACTED:high_entropy, len=<N>]`
-- **Fail-Closed Bearer 鉴权**：默认仅绑定 `127.0.0.1:8765`；未配置 `INSPECTOR_API_KEY` 时服务拒绝启动；所有 HTTP 请求通过纯 ASGI 中间件执行 `hmac.compare_digest` 常量时间校验，缺失或错误直接返回 `401 Unauthorized`。
+- **读写物理隔离（Collector ↔ SnapshotStore ↔ SnapshotReader ↔ MCP Server）**：
+  - 离线 **Collector**（`dsh-inspector snapshot --config collector_profile.yaml`）以最小只读权限读取 DSH 3 层布局与 `$DSH_HOME` 结构白名单，经 `OutputGuard` 全量校验后原子写入 `0440` 快照。
+  - 常驻 **MCP Server**（`dsh-inspector serve --config mcp_server.yaml`）默认运行在 **`mode="snapshot"`**（`allow_live_mode=false`），通过纯只读 **`SnapshotReader`** 消费快照（零 `mkdir`、零 `chmod`、零写锁、零写入/修复/清理副作用），不得访问 DSH 原始目录、调用 Collector 或自动回退至 Live 模式。
+- **OS 级多身份权限隔离模板**：提供通用占位的 [macOS `launchd` 模板](deploy/launchd/) 与 [Linux `systemd` 模板](deploy/systemd/)，确保低权限 Server 身份对原始 DSH 目录、凭据环境变量及 Collector 配置无访问权限。
+- **统一 `OutputGuard` 与闭集合 7 工具**：所有成功、错误、分页与截断响应均经过 `OutputGuard`（Draft 2020-12 契约校验 + 深度安全审计 + 精确 `serialized_chars <= max_chars` 预算控制）；永久移除 `_truncated_json_preview` 切片预览；严禁通过 MCP Tool 参数切换 `mode`、扩大采集范围或放宽安全策略。
+- **Fail-Closed Bearer 鉴权与环境剥离**：`INSPECTOR_API_KEY` 必填且长度 `>= 24`；纯 ASGI 中间件执行 `hmac.compare_digest` 常量时间校验；`serve` 启动时按 `SERVER_ALLOWED_ENV_KEYS` 剥离全部 DSH/LLM 凭据环境变量及 `PROMPT_MODE`。
+- **LKG 降级与诚实状态表达**：快照缺失、损坏、版本不支持或刷新失败时 fail-closed 返回结构化 `ERR_*` 错误或带 `WARN_SNAPSHOT_STALE_*` 的已验证 LKG 快照，绝不伪装为空结果；`uncollected (deferred_v0_3)` 与静态/运行态边界保持诚实。
 
 ---
 
 ## 文档导航
 
-- [架构设计与安全规范](docs/architecture-and-security.md) — 分层设计、硬编码黑名单明细、脱敏引擎规则与 5 个工具详细契约
-- [宿主机部署与 Kelivo 接入指南](docs/deployment-and-kelivo.md) — `dsh_profile.yaml` 全字段说明、四步上线 SOP、`launchd`/`systemd` 常驻模板与故障排查
-- [变更日志 (CHANGELOG.md)](CHANGELOG.md) — 版本发布与变更记录
+- [架构设计与安全规范](docs/architecture-and-security.md) — v0.2.0 分层、信任边界、读写隔离、`OutputGuard` 及 7 工具契约
+- [宿主机部署与 Kelivo 接入指南](docs/deployment-and-kelivo.md) — 拆分配置说明、OS 隔离部署模板、四步上线 SOP 与故障排查
+- [变更日志 (CHANGELOG.md)](CHANGELOG.md) — 版本发布与 v0.2.0 `Unreleased` 变更记录
+- [v0.2.0 Phase 1 追溯](docs/implementation/v0.2.0-phase1-traceability.md) · [Phase 2 追溯](docs/implementation/v0.2.0-phase2-traceability.md) · [Phase 3 追溯与 Ruriko 实机验收清单](docs/implementation/v0.2.0-phase3-traceability.md)
 
 ---
 
@@ -30,100 +31,75 @@
 
 ```text
 dsh-inspector-mcp/
-├── pyproject.toml                   # 依赖与 CLI 入口 dsh-inspector
-├── .env.example                     # 环境变量模板（含全部运行时配置项）
-├── dsh_profile.example.yaml         # 声明式 DSH 目录映射模板
-├── CHANGELOG.md                     # 独立中文变更日志
-├── docs/
-│   ├── architecture-and-security.md # 架构设计与安全规范
-│   └── deployment-and-kelivo.md     # 部署、常驻进程与 Kelivo 接入指南
+├── pyproject.toml                       # 依赖与 CLI 入口 dsh-inspector
+├── .env.example                         # v0.2.0 独立 mcp_server.env 模板（仅 INSPECTOR_API_KEY）
+├── collector_profile.example.yaml       # v0.2.0 离线 Collector 配置模板
+├── mcp_server.example.yaml              # v0.2.0 Snapshot-first MCP Server 配置模板
+├── dsh_profile.example.yaml             # 遗留 v0.1.0 夹具模板（保留兼容校验，请勿用于 v0.2.0 serve）
+├── deploy/
+│   ├── launchd/                         # macOS LaunchDaemon 分离部署模板
+│   └── systemd/                         # Linux systemd service/timer 分离部署模板
 ├── src/dsh_inspector/
-│   ├── config.py                    # 环境变量加载与 fail-closed 校验
-│   ├── profile.py                   # dsh_profile.yaml Pydantic Schema
-│   ├── safe_reader.py               # 受控只读 IO、软链接隔离与硬编码黑名单
-│   ├── sanitizer.py                 # 白名单提取 + 多层密钥/URL/日志脱敏引擎
-│   ├── discover.py                  # 只读目录探测与草稿 Profile 生成
-│   ├── collectors/                  # 5 个只读 Collector 与统一截断包络
-│   ├── server.py                    # FastMCP 服务与纯 ASGI Bearer 鉴权中间件
-│   └── cli.py                       # CLI 入口：discover / dryrun / serve
-└── tests/                           # 脱敏、安全边界、探测与 Streamable HTTP 联调测试
+│   ├── contracts/                       # 冻结 Draft 2020-12 对应的 Pydantic v2 契约
+│   ├── config.py                        # 拆分配置加载、fail-closed 鉴权与环境剥离
+│   ├── safe_reader.py                   # 受控只读 IO、O_NOFOLLOW/TOCTOU 与硬编码黑名单
+│   ├── cordis_yaml.py                   # 非执行 !!js YAML 解析器
+│   ├── allowlist.py                     # 默认拒绝字段投影与 SemVer 匹配
+│   ├── process_probe.py                 # 服务单元别名与可信 PID 探测（零 argv）
+│   ├── native_collector.py              # DSH 原生 3 层 + $DSH_HOME 静态采集器
+│   ├── output_guard.py                  # 统一输出守卫、深度安全审计与整项游标分页
+│   ├── snapshot_store.py                # 纯只读 SnapshotReader + 原子写入 SnapshotStore
+│   ├── snapshot_diff.py                 # 仅元数据级 SnapshotDiff 计算引擎
+│   ├── snapshot_queries.py              # 7 个只读 MCP 工具查询投影
+│   ├── server.py                        # GuardedFastMCP Streamable HTTP 与 Bearer 鉴权
+│   └── cli.py                           # CLI：discover / dryrun / snapshot / serve
+└── tests/                               # 契约、安全、并发、HTTP E2E 与 WSL2 POSIX 测试
 ```
 
 ---
 
-## 环境变量说明
+## 7 个只读 MCP 工具（v0.2.0 冻结契约）
 
-复制 `.env.example` 为 `.env`（请放置在 `dsh-inspector-mcp` 目录内，**严禁**放入 `DSH_ROOT`）：
+所有响应采用统一 `ResponseEnvelopeBase` 紧凑 JSON（`envelope_version: "0.2.0"`，`truncation.serialized_chars == len(compact_json) <= max_response_chars`，默认 `12,000`）：
 
-| 环境变量 | 默认值 | 说明 |
+| 工具名 | 主要参数 | 核心用途 |
 | :--- | :--- | :--- |
-| `DSH_ROOT` | 无（`serve` 启动时校验） | 目标 DSH 根目录 |
-| `DSH_DATA_DIR` | 空（默认同 `DSH_ROOT`） | 可选独立数据/日志目录 |
-| `DSH_PROFILE_PATH` | `./dsh_profile.yaml` | 声明式路径映射文件 |
-| `PROMPT_MODE` | `metadata` | `metadata`（仅结构/长度/占比）或 `summary`（允许脱敏摘要），运行时可切换 |
-| `INSPECTOR_HOST` | `127.0.0.1` | 监听地址（默认仅本机回环） |
-| `INSPECTOR_PORT` | `8765` | 监听端口 |
-| `INSPECTOR_API_KEY` | 无（未设置拒绝启动） | Streamable HTTP Bearer 鉴权密钥（fail-closed） |
+| `get_dsh_topology` | `snapshot_id?`, `page_size=50`, `cursor?` | DSH 版本、分发形态、有序 Bundles、Preset 列表与分页实例摘要 |
+| `get_sanitized_config` | `scope="summary"`, `snapshot_id?`, `page_size=20`, `cursor?` | 层叠栈、白名单配置、整块覆盖丢键告警与 Preset 工具策略（支持 `summary`/`bundles`/`core`/`all`/`row:`/`preset:`/`bundle:`） |
+| `get_prompt_pipeline` | `preset_id?`, `snapshot_id?`, `page_size=50`, `cursor?` | `systemPrompt` 配置与 Prompt 元数据（JS AST 延至 v0.3.0；`$DSH_HOME` 隐私源强制全 `null`） |
+| `get_runtime_health` | `snapshot_id?`, `min_level="WARN"`, `limit=20` | 安全进程统计（零 `argv`）、调度摘要（`deferred_v0_3`）与聚合日志错误计数（零原文） |
+| `get_plugin_summary` | `target`, `snapshot_id?` | 支持 `<pkg>`、`<pkg>#<subpath>`、`row:<path>`；Manifest、挂载实例、策略隐藏 README 与 `runtime_only` 标注 |
+| `list_snapshots` | `limit=10`, `cursor?` | 列出已验证历史快照、LKG 指针及最近刷新结果（`store_index` 游标绑定） |
+| `compare_snapshots` | `base_snapshot_id`, `target_snapshot_id`, `sections?` | 仅元数据级结构化 Diff（版本/不兼容/Bundle 顺序/Row 状态与键名/Preset 策略/双平面服务边/Prompt 条目，不含配置值） |
 
 ---
 
-## 5 个只读 MCP 工具
-
-所有工具均返回统一紧凑 JSON 包络 `{"collected_at": "<ISO8601>", "truncated": bool, "warnings": list[str], "data": ...}`，并执行单次响应 **`12,000` 字符** 硬上限截断。
-
-| 工具名 | 参数 | 核心用途 |
-| :--- | :--- | :--- |
-| `get_dsh_topology` | 无 | 获取 DSH 核心版本、只读 Git 状态（无 diff）与插件启停拓扑 |
-| `get_sanitized_config` | `scope: str = "all"` | 提取核心配置白名单与指定/全部插件递归脱敏配置 |
-| `get_prompt_pipeline` | 无 | 静态分析 Prompt 注入 Hook 与模板区块 Token 占比（遵守 `PROMPT_MODE`） |
-| `get_runtime_health` | `lines: int = 50, level: str = "WARN"` | 观测进程存活、心跳状态摘要及经强脱敏的最近日志（`lines` 限幅 `1..200`） |
-| `get_plugin_summary` | `plugin_name: str` | 按需查看单个插件的 Manifest、最多 2 层目录树、3,000 字符 README 与导出签名 |
-
----
-
-## 宿主机上线四步速查
+## v0.2.0 快速启动（开发环境）
 
 ```bash
-# 1. 安装依赖并创建独立 .env
-uv sync
-cp .env.example .env
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-# 编辑 .env，填写 DSH_ROOT（及可选 DSH_DATA_DIR）与 INSPECTOR_API_KEY
+uv sync --frozen
 
-# 2. 只读探测真实 DSH 目录，生成并人工复核 dsh_profile.yaml（重点检查自动黑名单）
-uv run dsh-inspector discover --dsh-root /path/to/dsh --out ./dsh_profile.yaml
+# 1. 准备独立配置文件（请勿放入 DSH 目录）
+cp collector_profile.example.yaml collector_profile.yaml
+cp mcp_server.example.yaml mcp_server.yaml
+cp .env.example mcp_server.env
+python -c "import secrets; print(secrets.token_urlsafe(32))"  # 填入 INSPECTOR_API_KEY
 
-# 3. 离线审计全部 5 个工具的脱敏输出，确认零密钥泄漏
-uv run dsh-inspector dryrun --env-file ./.env
+# 2. 离线采集安全快照
+uv run dsh-inspector snapshot --config ./collector_profile.yaml --trigger manual_cli --json
 
-# 4. 启动带 Bearer 鉴权的 Streamable HTTP MCP 服务（默认 http://127.0.0.1:8765/mcp）
-uv run dsh-inspector serve --env-file ./.env
+# 3. 启动 Snapshot-first 只读 MCP Server（默认 http://127.0.0.1:8765/mcp）
+uv run dsh-inspector serve --config ./mcp_server.yaml --env-file ./mcp_server.env
 ```
+
+> 生产/宿主机多用户分离部署（macOS `launchd` / Linux `systemd`）与卸载回滚流程请参见 [部署与 Kelivo 接入指南](docs/deployment-and-kelivo.md)。
 
 ---
 
-## Kelivo Streamable HTTP 接入配置
-
-```json
-{
-  "mcpServers": {
-    "dsh-inspector": {
-      "type": "streamable-http",
-      "url": "http://127.0.0.1:8765/mcp",
-      "headers": {
-        "Authorization": "Bearer <INSPECTOR_API_KEY>"
-      }
-    }
-  }
-}
-```
-
-> 若从移动端或远端连接，请保持服务仅绑定 `127.0.0.1`，并通过 TLS 反向代理或私有隧道（如 Tailscale / Cloudflare Access）暴露，勿将明文 HTTP 直接暴露至公网。
-
----
-
-## 开发与测试
+## 开发与验证
 
 ```bash
-uv run pytest -v
+uv run python docs/proposals/v0.2.0/scripts/validate_proposal.py
+uv run python -m dsh_inspector.contracts.schema_export --check
+uv run pytest -v -p no:cacheprovider
 ```

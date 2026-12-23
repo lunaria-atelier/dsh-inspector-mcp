@@ -15,10 +15,34 @@ from dsh_inspector.collectors import (
     collect_plugin_summary,
     collect_sanitized_config,
 )
-from dsh_inspector.config import ConfigError, InspectorConfig
+from dsh_inspector.config import ConfigError, InspectorConfig, LegacyConfigMigrationError
+from dsh_inspector.contracts.config_models import McpServerConfig
 from dsh_inspector.profile import CoreConfigSpec, DshProfile, PluginsSpec, PluginRootSpec
 from dsh_inspector.safe_reader import BlacklistedPathError, PathEscapeError, SafeReader
 from dsh_inspector.server import create_app
+
+
+def _make_server_cfg(snapshot_dir: Path) -> McpServerConfig:
+    return McpServerConfig.model_validate(
+        {
+            "schema_version": "0.2.0",
+            "config_kind": "mcp_server",
+            "mode": "snapshot",
+            "allow_live_mode": False,
+            "host": "127.0.0.1",
+            "port": 8765,
+            "auth": {
+                "api_key_env": "INSPECTOR_API_KEY",
+                "min_key_length": 24,
+                "fail_closed": True,
+            },
+            "snapshot_reader": {
+                "snapshot_dir": str(snapshot_dir),
+                "max_response_chars": 12000,
+                "reject_corrupted": True,
+            },
+        }
+    )
 
 
 def test_safe_reader_blocks_traversal_and_absolute_escape(mock_dsh_root: Path, tmp_path: Path) -> None:
@@ -118,26 +142,28 @@ def test_tool_parameter_traversal_rejected(mock_dsh_root: Path, mock_profile: Ds
 def test_fail_closed_without_api_key(
     mock_dsh_root: Path,
     mock_profile_path: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("INSPECTOR_API_KEY", raising=False)
-    cfg = InspectorConfig(
+    srv_cfg = _make_server_cfg(tmp_path / "snapshots")
+
+    # Missing, blank, and too-short keys must all fail closed.
+    for env in ({}, {"INSPECTOR_API_KEY": "   "}, {"INSPECTOR_API_KEY": "too-short-key"}):
+        with pytest.raises(ConfigError, match="INSPECTOR_API_KEY"):
+            create_app(srv_cfg, environ=env)
+
+    # Legacy InspectorConfig passed directly to create_app must be rejected.
+    legacy_cfg = InspectorConfig(
         dsh_root=mock_dsh_root,
         profile_path=mock_profile_path,
-        api_key=None,
+        api_key="a" * 32,
     )
-    with pytest.raises(ConfigError, match="INSPECTOR_API_KEY"):
-        create_app(cfg)
+    with pytest.raises(LegacyConfigMigrationError):
+        create_app(legacy_cfg)  # type: ignore[arg-type]
 
-    cfg_empty = InspectorConfig(
-        dsh_root=mock_dsh_root,
-        profile_path=mock_profile_path,
-        api_key="   ",
-    )
-    with pytest.raises(ConfigError, match="INSPECTOR_API_KEY"):
-        create_app(cfg_empty)
-
-    rc = cli_main(
+    # Legacy CLI flags must fail closed with migration instructions.
+    rc_legacy = cli_main(
         [
             "serve",
             "--dsh-root",
@@ -146,20 +172,19 @@ def test_fail_closed_without_api_key(
             str(mock_profile_path),
         ]
     )
-    assert rc == 1
+    assert rc_legacy == 1
+
+    # Valid v0.2.0 config without INSPECTOR_API_KEY fails closed.
+    cfg_file = tmp_path / "mcp_server.json"
+    cfg_file.write_text(srv_cfg.model_dump_json(by_alias=True), encoding="utf-8")
+    rc_no_key = cli_main(["serve", "--config", str(cfg_file)])
+    assert rc_no_key == 1
 
 
 @pytest.mark.asyncio
-async def test_http_bearer_auth_returns_401(
-    mock_dsh_root: Path,
-    mock_profile_path: Path,
-) -> None:
-    cfg = InspectorConfig(
-        dsh_root=mock_dsh_root,
-        profile_path=mock_profile_path,
-        api_key="super-secret-inspector-token",
-    )
-    app = create_app(cfg)
+async def test_http_bearer_auth_returns_401(tmp_path: Path) -> None:
+    srv_cfg = _make_server_cfg(tmp_path / "snapshots")
+    app = create_app(srv_cfg, environ={"INSPECTOR_API_KEY": "super-secret-inspector-token-2026"})
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
         r_missing = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})

@@ -1,0 +1,53 @@
+[Unit]
+Description=DSH Inspector Offline Snapshot Collector (v0.2.0)
+Documentation=https://github.com/lunaria-atelier/dsh-inspector-mcp
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=dsh-collector
+Group=dsh-snapshots
+# Include dedicated dsh-collector config group so the collector can read
+# root:dsh-collector 0640 /etc/dsh-inspector/collector_profile.yaml while
+# still writing snapshots owned by dsh-collector:dsh-snapshots (0440).
+SupplementaryGroups=dsh-collector
+UMask=0027
+WorkingDirectory=/opt/dsh-inspector-mcp
+
+# Minimal clean environment; never load DSH credentials or API keys into collector.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=LC_ALL=C
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+ExecStart=/opt/dsh-inspector-mcp/.venv/bin/dsh-inspector snapshot --config /etc/dsh-inspector/collector_profile.yaml --trigger scheduled_timer --json
+
+# Offline isolation: zero network access, read-only DSH access, write ONLY snapshot store.
+PrivateNetwork=yes
+IPAddressDeny=any
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+# Note: If <DSH_HOME_DIR> resides under a user home directory, change ProtectHome=yes
+# to ProtectHome=read-only on your host so ReadOnlyPaths= can traverse into it,
+# and verify with systemd-analyze / actual service start on the target host.
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+ReadOnlyPaths=/etc/dsh-inspector/collector_profile.yaml
+ReadOnlyPaths=<DSH_INSTALL_DIR>
+ReadOnlyPaths=<DSH_HOME_DIR>/profiles/<PROFILE_NAME>
+ReadOnlyPaths=<DSH_WORKSPACE_DIR>
+ReadWritePaths=/var/lib/dsh-inspector/snapshots
+InaccessiblePaths=<DSH_HOME_DIR>/.credentials.yaml
+InaccessiblePaths=<DSH_HOME_DIR>/personas
+InaccessiblePaths=<DSH_HOME_DIR>/character_cards
+InaccessiblePaths=<DSH_HOME_DIR>/attachments
+InaccessiblePaths=<DSH_HOME_DIR>/cache
+InaccessiblePaths=/etc/dsh-inspector/mcp_server.env
+
+[Install]
+WantedBy=multi-user.target
