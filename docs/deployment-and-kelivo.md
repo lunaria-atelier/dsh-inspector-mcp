@@ -62,6 +62,9 @@ sudo install -m 0440 -o root -g dsh-mcp .env.example /etc/dsh-inspector/mcp_serv
 # 安装并校验 unit 文件
 sudo cp deploy/systemd/dsh-inspector-* /etc/systemd/system/
 # 编辑 unit 中的 <DSH_INSTALL_DIR> / <DSH_HOME_DIR> / <PROFILE_NAME> / <DSH_WORKSPACE_DIR>
+# 注意：若真实 <DSH_HOME_DIR> 位于普通用户家目录下，dsh-inspector-collector.service 中
+# ProtectHome=yes 可能会先于 ReadOnlyPaths 屏蔽家目录，请按宿主机 systemd 版本调整为
+# ProtectHome=read-only 并在实机验证。
 sudo systemd-analyze verify /etc/systemd/system/dsh-inspector-*
 sudo systemctl daemon-reload
 

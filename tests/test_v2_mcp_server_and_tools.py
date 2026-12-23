@@ -33,9 +33,10 @@ from dsh_inspector.contracts.schema_export import (
     default_frozen_proposal_dir,
 )
 from dsh_inspector.native_collector import collect_architecture_snapshot
-from dsh_inspector.output_guard import STORE_INDEX_CURSOR_SCOPE, encode_pagination_cursor
-from dsh_inspector.server import create_app, create_mcp_server
-from dsh_inspector.snapshot_store import SnapshotStore
+from dsh_inspector.output_guard import OutputGuardError, STORE_INDEX_CURSOR_SCOPE, encode_pagination_cursor
+from dsh_inspector.server import BearerAuthMiddleware, create_app, create_mcp_server
+from dsh_inspector.snapshot_diff import compute_snapshot_diff
+from dsh_inspector.snapshot_store import SnapshotReader, SnapshotStore
 
 PROPOSAL_DIR = default_frozen_proposal_dir()
 EXAMPLES_DIR = PROPOSAL_DIR / "examples"
@@ -480,6 +481,26 @@ async def test_tight_budget_truncation_and_live_mode_explicit_local_only(tmp_pat
     ls_live = await _call_tool_json(mcp_live, "list_snapshots", {"limit": 5})
     assert ls_live["data"]["latest_valid_snapshot_id"] == live_snap_id
 
+    # P3-M1: Second live collection -> reading older snapshot A by ID MUST NOT change latest/previous.
+    t_b = datetime(2026, 12, 23, 2, 10, 0, tzinfo=timezone.utc)
+    mcp_live._now_fn = lambda: t_b
+    if mcp_live._live_backend is not None:
+        mcp_live._live_backend._now_fn = lambda: t_b
+    topo_live_b = await _call_tool_json(mcp_live, "get_dsh_topology", {"page_size": 2})
+    live_snap_b = topo_live_b["snapshot"]["snapshot_id"]
+    assert live_snap_b != live_snap_id
+    ls_before_read = await _call_tool_json(mcp_live, "list_snapshots", {"limit": 5})
+    assert ls_before_read["data"]["latest_valid_snapshot_id"] == live_snap_b
+    assert ls_before_read["data"]["previous_valid_snapshot_id"] == live_snap_id
+
+    # Read older snapshot A explicitly -> LRU touches A, but collection order keeps B latest.
+    old_read = await _call_tool_json(mcp_live, "get_dsh_topology", {"snapshot_id": live_snap_id})
+    assert old_read["ok"] is True
+    assert old_read["snapshot"]["snapshot_id"] == live_snap_id
+    ls_after_read = await _call_tool_json(mcp_live, "list_snapshots", {"limit": 5})
+    assert ls_after_read["data"]["latest_valid_snapshot_id"] == live_snap_b
+    assert ls_after_read["data"]["previous_valid_snapshot_id"] == live_snap_id
+
 
 def test_cli_serve_scrubs_dsh_credentials_and_rejects_live_non_loopback(tmp_path: Path) -> None:
     store_dir = tmp_path / "srv_store"
@@ -537,3 +558,188 @@ def test_cli_serve_scrubs_dsh_credentials_and_rejects_live_non_loopback(tmp_path
         check=False,
     )
     assert proc_bad.returncode == 1
+
+
+@pytest.mark.asyncio
+async def test_p3_h1_compare_snapshots_handles_js_and_redacted_placeholders(tmp_path: Path) -> None:
+    store_dir = tmp_path / "placeholder_diff_store"
+    store = _make_store(store_dir)
+    t0 = datetime(2026, 12, 23, 8, 0, 0, tzinfo=timezone.utc)
+
+    js_a = {
+        "$kind": "cordis_js_expression",
+        "expression_class": "context_check",
+        "raw_exposed": False,
+        "byte_length": 34,
+        "sha256_prefix": "111111111111",
+    }
+    js_b = {
+        "$kind": "cordis_js_expression",
+        "expression_class": "context_check",
+        "raw_exposed": False,
+        "byte_length": 38,
+        "sha256_prefix": "222222222222",
+    }
+    red_a = {"$kind": "redacted_value", "reason": "policy_withheld", "configured": True}
+    red_b = {"$kind": "redacted_value", "reason": "url_masked", "configured": True}
+
+    s1_id = "snap_20261223T080000Z_0000000000a1"
+    s2_id = "snap_20261223T080500Z_0000000000a2"
+    s1 = _load_normal_snap(s1_id, "2026-12-23T08:00:00Z")
+    s2 = _load_normal_snap(s2_id, "2026-12-23T08:05:00Z")
+
+    s1["loader_rows"][0]["whitelisted_config"]["allowed_fields"].update(
+        {
+            "jsSame": copy.deepcopy(js_a),
+            "jsChanged": copy.deepcopy(js_a),
+            "redSame": copy.deepcopy(red_a),
+            "redChanged": copy.deepcopy(red_a),
+            "listSame": [copy.deepcopy(js_a), copy.deepcopy(red_a)],
+            "listChanged": [copy.deepcopy(js_a), copy.deepcopy(red_a)],
+            "nestedSame": {"inner": copy.deepcopy(red_a)},
+            "nestedChanged": {"inner": copy.deepcopy(red_a)},
+            "nullSame": None,
+        }
+    )
+    s2["loader_rows"][0]["whitelisted_config"]["allowed_fields"].update(
+        {
+            "jsSame": copy.deepcopy(js_a),
+            "jsChanged": copy.deepcopy(js_b),
+            "redSame": copy.deepcopy(red_a),
+            "redChanged": copy.deepcopy(red_b),
+            "listSame": [copy.deepcopy(js_a), copy.deepcopy(red_a)],
+            "listChanged": [copy.deepcopy(js_b), copy.deepcopy(red_a)],
+            "nestedSame": {"inner": copy.deepcopy(red_a)},
+            "nestedChanged": {"inner": copy.deepcopy(red_b)},
+            "nullSame": None,
+        }
+    )
+
+    res1 = store.persist_snapshot(s1, now=t0)
+    res2 = store.persist_snapshot(s2, now=t0 + timedelta(minutes=5))
+    assert res1.outcome == "succeeded" and res2.outcome == "succeeded"
+
+    # Identical snapshot with placeholders must also diff cleanly with zero changed keys.
+    v1 = store.load_snapshot(s1_id, now=t0)
+    same_diff = compute_snapshot_diff(v1.snapshot, v1.snapshot)
+    assert same_diff.loader_row_diff.override_changed == []
+
+    # End-to-end call_tool("compare_snapshots") succeeds and reports ONLY changed key names.
+    mcp = create_mcp_server(_make_server_cfg(store_dir), now_fn=lambda: t0 + timedelta(minutes=6))
+    resp = await _call_tool_json(
+        mcp,
+        "compare_snapshots",
+        {"base_snapshot_id": s1_id, "target_snapshot_id": s2_id},
+    )
+    assert resp["ok"] is True
+    overrides = resp["data"]["loader_row_diff"]["override_changed"]
+    assert len(overrides) == 1
+    assert overrides[0]["changed_allowlisted_keys"] == [
+        "jsChanged",
+        "listChanged",
+        "nestedChanged",
+        "redChanged",
+    ]
+    dumped = json.dumps(resp["data"])
+    assert "cordis_js_expression" not in dumped
+    assert "redacted_value" not in dumped
+    assert "111111111111" not in dumped
+    assert "222222222222" not in dumped
+
+
+@pytest.mark.asyncio
+async def test_p3_l1_l2_n2_n5_auth_ws_rotation_imports_and_prompt_cap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # P3-L1: BearerAuthMiddleware explicitly closes websocket scopes without invoking inner app.
+    inner_called = False
+
+    async def _inner(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        nonlocal inner_called
+        inner_called = True
+
+    sent: list[dict[str, Any]] = []
+
+    async def _send(msg: dict[str, Any]) -> None:
+        sent.append(msg)
+
+    async def _recv() -> dict[str, Any]:
+        return {"type": "websocket.connect"}
+
+    mw = BearerAuthMiddleware(_inner, TOKEN)
+    await mw({"type": "websocket", "path": "/mcp", "headers": []}, _recv, _send)
+    assert not inner_called
+    assert sent == [{"type": "websocket.close", "code": 1008}]
+
+    # P3-L2: Explicit snapshot_id rotated out between load_index and file read -> ERR_SNAPSHOT_NOT_FOUND.
+    store_dir = tmp_path / "rot_race_store"
+    store = _make_store(store_dir, max_snapshots=1)
+    t0 = datetime(2026, 12, 23, 9, 0, 0, tzinfo=timezone.utc)
+    s1_id = "snap_20261223T090000Z_0000000000b1"
+    s2_id = "snap_20261223T090500Z_0000000000b2"
+    store.persist_snapshot(_load_normal_snap(s1_id, "2026-12-23T09:00:00Z"), now=t0)
+
+    reader = SnapshotReader(store_dir)
+    orig_verify = reader._verify_entry
+    rotated_once = False
+
+    def _rotate_before_verify(entry: Any, *, need_model: bool) -> Any:
+        nonlocal rotated_once
+        if not rotated_once and entry.snapshot_id == s1_id:
+            rotated_once = True
+            store.persist_snapshot(_load_normal_snap(s2_id, "2026-12-23T09:05:00Z"), now=t0 + timedelta(minutes=5))
+        return orig_verify(entry, need_model=need_model)
+
+    monkeypatch.setattr(reader, "_verify_entry", _rotate_before_verify)
+    with pytest.raises(OutputGuardError) as ei_rot:
+        reader.load_snapshot(s1_id, now=t0 + timedelta(minutes=6))
+    assert ei_rot.value.code == "ERR_SNAPSHOT_NOT_FOUND"
+
+    # P3-N2: Snapshot mode server creation does NOT import collector/YAML/allowlist modules.
+    cfg_path = tmp_path / "snap_srv_imports.json"
+    cfg_path.write_text(_make_server_cfg(store_dir).model_dump_json(by_alias=True), encoding="utf-8")
+    probe = (
+        "import json, sys; from pathlib import Path; "
+        "from dsh_inspector.config import load_mcp_server_config; "
+        "from dsh_inspector.server import create_mcp_server; "
+        f"cfg = load_mcp_server_config(Path({str(cfg_path)!r}), require_api_key=False); "
+        "create_mcp_server(cfg); "
+        "mods = [m for m in ('dsh_inspector.native_collector', 'dsh_inspector.safe_reader', "
+        "'dsh_inspector.process_probe', 'dsh_inspector.discover', 'dsh_inspector.allowlist', "
+        "'dsh_inspector.cordis_yaml') if m in sys.modules]; "
+        "print(json.dumps(mods))"
+    )
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.strip().splitlines()[-1]) == []
+
+    # P3-N5: Defensive query_prompt_pipeline cap emits WARN_RESPONSE_TRUNCATED if > 128 variables.
+    from dsh_inspector.contracts.mcp_tools import GetPromptPipelineInput
+    from dsh_inspector.output_guard import OutputGuard
+    from dsh_inspector.snapshot_queries import query_prompt_pipeline
+
+    v2 = reader.load_snapshot(s2_id, now=t0 + timedelta(minutes=6))
+    var0 = v2.snapshot.prompt_pipeline.variables[0].model_copy(
+        update={"observation": v2.snapshot.prompt_pipeline.variables[0].observation.model_copy(update={"evidence": []})}
+    )
+    many_vars = [var0.model_copy(update={"variable_name": f"v{i:03d}"}) for i in range(135)]
+    pp_many = v2.snapshot.prompt_pipeline.model_construct(
+        availability=v2.snapshot.prompt_pipeline.availability,
+        prompt_mode_effective=v2.snapshot.prompt_pipeline.prompt_mode_effective,
+        assembly_confidence=v2.snapshot.prompt_pipeline.assembly_confidence,
+        system_prompt_service_config=v2.snapshot.prompt_pipeline.system_prompt_service_config,
+        sections=v2.snapshot.prompt_pipeline.sections,
+        contexts=v2.snapshot.prompt_pipeline.contexts,
+        variables=many_vars,
+    )
+    snap_many = v2.snapshot.model_construct(
+        **{**{f: getattr(v2.snapshot, f) for f in v2.snapshot.__class__.model_fields}, "prompt_pipeline": pp_many}
+    )
+    from dsh_inspector.snapshot_store import LoadedSnapshotView
+
+    view_many = LoadedSnapshotView(snapshot=snap_many, meta=v2.meta, warnings=v2.warnings, index=v2.index)
+    pp_resp = query_prompt_pipeline(view_many, GetPromptPipelineInput(), OutputGuard(max_chars=24000))
+    assert pp_resp.ok is True and pp_resp.envelope.data is not None
+    assert len(pp_resp.envelope.data.variables) == 128
+    assert any(w.code == "WARN_RESPONSE_TRUNCATED" for w in pp_resp.envelope.warnings)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import re
@@ -61,7 +62,7 @@ from dsh_inspector.snapshot_store import (
     LoadedSnapshotView,
     SnapshotReader,
     VerifiedHistoryView,
-    _sha256_digest,
+    sha256_digest,
 )
 
 _MAX_LIVE_CACHE_ENTRIES = 8
@@ -129,8 +130,14 @@ class BearerAuthMiddleware:
         self._expected_bytes = api_key.encode("utf-8")
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
-        if scope.get("type") != "http":
+        scope_type = scope.get("type")
+        if scope_type == "lifespan":
             await self.app(scope, receive, send)
+            return
+        if scope_type == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope_type != "http":
             return
 
         auth_value: str | None = None
@@ -195,6 +202,16 @@ class _LiveEphemeralBackend:
         self._now_fn = now_fn
         self._lock = threading.Lock()
         self._cache: OrderedDict[str, tuple[LoadedSnapshotView, SnapshotHistoryEntry]] = OrderedDict()
+        # Separate collection order from LRU eviction order so reading an older
+        # snapshot never promotes it to latest_valid_snapshot_id.
+        self._collection_order: list[str] = []
+
+    def _ordered_entries_locked(self) -> list[SnapshotHistoryEntry]:
+        return [
+            self._cache[sid][1]
+            for sid in reversed(self._collection_order)
+            if sid in self._cache
+        ]
 
     def _build_index_locked(
         self,
@@ -204,7 +221,7 @@ class _LiveEphemeralBackend:
         latest_id: str | None,
         errors: list[SafeDiagnostic],
     ) -> SnapshotStoreIndex:
-        history = [entry for _, entry in reversed(list(self._cache.values()))]
+        history = self._ordered_entries_locked()
         prev_id = history[1].snapshot_id if len(history) > 1 else None
         return SnapshotStoreIndex(
             schema_version="0.2.0",
@@ -269,7 +286,7 @@ class _LiveEphemeralBackend:
         entry = SnapshotHistoryEntry(
             snapshot_id=snap_id,
             filename=f"{snap_id}.json",
-            sha256=_sha256_digest(raw_bytes),
+            sha256=sha256_digest(raw_bytes),
             collected_at=model.header.collected_at,
             ttl_seconds=model.header.ttl_seconds,
             completeness=model.completeness,
@@ -292,8 +309,13 @@ class _LiveEphemeralBackend:
             )
             self._cache[snap_id] = (view, entry)
             self._cache.move_to_end(snap_id)
+            if snap_id in self._collection_order:
+                self._collection_order.remove(snap_id)
+            self._collection_order.append(snap_id)
             while len(self._cache) > _MAX_LIVE_CACHE_ENTRIES:
-                self._cache.popitem(last=False)
+                evicted_id, _ = self._cache.popitem(last=False)
+                if evicted_id in self._collection_order:
+                    self._collection_order.remove(evicted_id)
             updated_idx = self._build_index_locked(
                 attempted_at=model.header.collected_at,
                 outcome=outcome,
@@ -328,8 +350,7 @@ class _LiveEphemeralBackend:
     def inspect_verified_history(self, *, now: datetime | None = None) -> VerifiedHistoryView:
         now_str = _utc_now(lambda: now).strftime("%Y-%m-%dT%H:%M:%SZ") if now is not None else _utc_now(self._now_fn).strftime("%Y-%m-%dT%H:%M:%SZ")
         with self._lock:
-            items = list(reversed(list(self._cache.values())))
-            entries = tuple(entry for _, entry in items)
+            entries = tuple(self._ordered_entries_locked())
             eff_latest = entries[0].snapshot_id if entries else None
             eff_prev = entries[1].snapshot_id if len(entries) > 1 else None
             idx = self._build_index_locked(
@@ -512,7 +533,7 @@ class GuardedFastMCP(FastMCP):
             return [TextContent(type="text", text=err_resp.compact_json)]
 
         try:
-            guarded = self._dispatch(tool, inp)
+            guarded = await asyncio.to_thread(self._dispatch, tool, inp)
         except OutputGuardError as exc:
             details: dict[str, Any] = {}
             cand_sid = getattr(inp, "snapshot_id", None)

@@ -122,6 +122,7 @@ class VerifiedHistoryView:
 class _EntryCheckResult:
     state: EntryVerificationState
     model: ArchitectureSnapshot | None = None
+    file_missing: bool = False
 
 
 def _utc_now(now: datetime | None) -> datetime:
@@ -208,8 +209,12 @@ def _safe_unlink(path: Path) -> None:
             raise
 
 
-def _sha256_digest(raw: bytes) -> str:
+def sha256_digest(raw: bytes) -> str:
+    """Compute canonical v0.2.0 sha256:<64-hex> digest."""
     return f"sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
+_sha256_digest = sha256_digest
 
 
 def _is_supported_schema_version(ver: Any) -> bool:
@@ -524,6 +529,8 @@ class SnapshotReader:
         status, raw_bytes = _read_regular_file_bytes(snap_path)
         if status == "io_error":
             return _EntryCheckResult(state="unreadable")
+        if status == "missing":
+            return _EntryCheckResult(state="confirmed_corrupt", file_missing=True)
         if status != "ok" or raw_bytes is None:
             return _EntryCheckResult(state="confirmed_corrupt")
         return _verify_bytes_against_entry(
@@ -588,6 +595,7 @@ class SnapshotReader:
         snapshot_id: str | None = None,
         *,
         now: datetime | None = None,
+        _retried_rotation: bool = False,
     ) -> LoadedSnapshotView:
         """Load and integrity-verify a snapshot without mutating index or permissions."""
         now_dt = _utc_now(now)
@@ -621,6 +629,13 @@ class SnapshotReader:
                     "ERR_SNAPSHOT_SCHEMA_UNSUPPORTED",
                     "Snapshot schema version is unsupported.",
                 )
+            if check.file_missing:
+                fresh_index = self.load_index()
+                if not any(e.snapshot_id == snapshot_id for e in fresh_index.history):
+                    raise OutputGuardError(
+                        "ERR_SNAPSHOT_NOT_FOUND",
+                        "Requested snapshot identifier was rotated out of the snapshot store.",
+                    )
             raise OutputGuardError(
                 "ERR_SNAPSHOT_CORRUPTED",
                 "Snapshot integrity or schema validation failed.",
@@ -682,6 +697,10 @@ class SnapshotReader:
                         index=index,
                     )
                 if check.state == "confirmed_corrupt":
+                    if check.file_missing and not _retried_rotation:
+                        fresh_index = self.load_index()
+                        if fresh_index.latest_valid_snapshot_id != index.latest_valid_snapshot_id:
+                            return self.load_snapshot(None, now=now_dt, _retried_rotation=True)
                     raise OutputGuardError(
                         "ERR_SNAPSHOT_CORRUPTED",
                         "Snapshot integrity or schema validation failed.",

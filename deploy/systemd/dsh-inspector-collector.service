@@ -23,6 +23,9 @@ IPAddressDeny=any
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
+# Note: If <DSH_HOME_DIR> resides under a user home directory, change ProtectHome=yes
+# to ProtectHome=read-only on your host so ReadOnlyPaths= can traverse into it,
+# and verify with systemd-analyze / actual service start on the target host.
 ProtectHome=yes
 ProtectControlGroups=yes
 ProtectKernelTunables=yes

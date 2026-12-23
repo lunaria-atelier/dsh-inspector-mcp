@@ -7,10 +7,17 @@ Matches docs/proposals/v0.2.0/schemas/snapshot-diff.schema.json exactly.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from typing import Any
 
-from dsh_inspector.allowlist import is_safe_config_key
+from pydantic import BaseModel
+
+from dsh_inspector.contracts.common import (
+    SAFE_CONFIG_KEY_EXCEPTIONS,
+    SAFE_CONFIG_KEY_FORBID_PATTERN,
+    SAFE_CONFIG_KEY_PATTERN,
+)
 from dsh_inspector.contracts.diff import (
     BundleDiff,
     BundleOriginOrVersionChange,
@@ -51,8 +58,31 @@ def _row_enabled_state(row: LoaderRowRecord) -> EnabledState:
     return "conditional_js"
 
 
+_SAFE_CONFIG_KEY_RE = re.compile(SAFE_CONFIG_KEY_PATTERN)
+_SAFE_CONFIG_KEY_FORBID_RE = re.compile(SAFE_CONFIG_KEY_FORBID_PATTERN)
+_SAFE_CONFIG_KEY_EXCEPTION_SET = frozenset(SAFE_CONFIG_KEY_EXCEPTIONS)
+
+
+def _is_safe_config_key(key: str) -> bool:
+    if not isinstance(key, str) or not _SAFE_CONFIG_KEY_RE.fullmatch(key):
+        return False
+    if key in _SAFE_CONFIG_KEY_EXCEPTION_SET:
+        return True
+    return _SAFE_CONFIG_KEY_FORBID_RE.search(key) is None
+
+
+def _to_json_ready(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return value.model_dump(by_alias=True, mode="json")
+    if isinstance(value, dict):
+        return {str(k): _to_json_ready(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_json_ready(item) for item in value]
+    return value
+
+
 def _canonical_json_digest(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return json.dumps(_to_json_ready(value), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _incompatible_packages_map(snapshot: ArchitectureSnapshot) -> dict[str, str | None]:
@@ -107,7 +137,7 @@ def _changed_allowlisted_keys(base_row: LoaderRowRecord, target_row: LoaderRowRe
     all_keys = set(base_fields.keys()) | set(target_fields.keys())
     changed: list[str] = []
     for key in sorted(all_keys):
-        if not is_safe_config_key(key):
+        if not _is_safe_config_key(key):
             continue
         if key not in base_fields or key not in target_fields:
             changed.append(key)

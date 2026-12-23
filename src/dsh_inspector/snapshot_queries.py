@@ -549,7 +549,7 @@ def query_prompt_pipeline(
             s.owner_row_path,
         ),
     )
-    contexts_filtered = sorted(
+    contexts_all = sorted(
         (
             c
             for c in pp.contexts
@@ -561,8 +561,10 @@ def query_prompt_pipeline(
             c.context_name,
             c.owner_row_path,
         ),
-    )[:128]
-    vars_sorted = sorted(pp.variables, key=lambda v: (v.variable_name, v.owner_row_path))[:128]
+    )
+    contexts_filtered = contexts_all[:128]
+    vars_all = sorted(pp.variables, key=lambda v: (v.variable_name, v.owner_row_path))
+    vars_sorted = vars_all[:128]
 
     page_sections, pagination, _ = paginate_sequence(
         sections_sorted,
@@ -605,6 +607,32 @@ def query_prompt_pipeline(
                 summary=(
                     f"Returned {pagination.returned_count} of {pagination.total_count} prompt sections; "
                     "pass next_cursor to fetch the next page."
+                ),
+            )
+        )
+    if len(contexts_all) > len(contexts_filtered):
+        extra_warnings.append(
+            SafeDiagnostic(
+                code="WARN_RESPONSE_TRUNCATED",
+                severity="warning",
+                component="prompt_pipeline",
+                logical_target=scope,
+                summary=(
+                    f"Returned {len(contexts_filtered)} of {len(contexts_all)} prompt contexts "
+                    "(capped at 128)."
+                ),
+            )
+        )
+    if len(vars_all) > len(vars_sorted):
+        extra_warnings.append(
+            SafeDiagnostic(
+                code="WARN_RESPONSE_TRUNCATED",
+                severity="warning",
+                component="prompt_pipeline",
+                logical_target=scope,
+                summary=(
+                    f"Returned {len(vars_sorted)} of {len(vars_all)} prompt variables "
+                    "(capped at 128)."
                 ),
             )
         )

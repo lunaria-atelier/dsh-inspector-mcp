@@ -344,7 +344,15 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     # Fail-closed API key resolution BEFORE creating app or scrubbing process environ.
     resolve_server_api_key(server_cfg, environ=merged_env)
     app = create_app(server_cfg, environ=merged_env)
+    merged_env.clear()
+    del merged_env
     scrub_server_environ(os.environ)
+    if server_cfg.host not in ("127.0.0.1", "::1", "localhost"):
+        print(
+            "Warning: MCP server is binding to a non-loopback address; "
+            "terminate TLS via a trusted reverse proxy or private tunnel.",
+            file=sys.stderr,
+        )
     uvicorn.run(app, host=server_cfg.host, port=server_cfg.port)
     return 0
 
