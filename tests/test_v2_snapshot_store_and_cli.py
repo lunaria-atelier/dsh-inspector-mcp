@@ -739,3 +739,72 @@ def test_no_workstation_path_or_username_leakage_in_phase2_files() -> None:
                 if pat.search(line):
                     hits.append(f"{path.relative_to(REPO_ROOT).as_posix()}:{lineno} ({label})")
     assert not hits, f"Workstation leakage detected: {hits}"
+
+
+def test_snapshot_store_preserves_history_on_transient_payload_read_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base_dt = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    s1 = _load_sample_snapshot("snap_20261222T100000Z_000000000051", "2026-12-22T10:00:00Z")
+    s2 = _load_sample_snapshot("snap_20261222T110000Z_000000000052", "2026-12-22T11:00:00Z")
+    store = _make_store(tmp_path, max_snapshots=3, max_age_days=7)
+    store.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
+    s1_path = store.output_dir / f"{s1['header']['snapshot_id']}.json"
+    original_read_bytes = Path.read_bytes
+
+    def _fail_one_payload(path: Path) -> bytes:
+        if path == s1_path:
+            raise OSError(errno.EACCES, "transient sharing violation")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", _fail_one_payload)
+    result = store.persist_snapshot(s2, now=base_dt)
+
+    assert [entry.snapshot_id for entry in result.index.history] == [
+        s2["header"]["snapshot_id"],
+        s1["header"]["snapshot_id"],
+    ]
+    assert s1_path.is_file()
+    assert not (store.output_dir / f".corrupt_{s1['header']['snapshot_id']}.json").exists()
+
+
+def test_snapshot_store_cleanup_is_fail_safe_without_index_and_after_corrupt_index(tmp_path: Path) -> None:
+    base_dt = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    s1 = _load_sample_snapshot("snap_20261222T100000Z_000000000061", "2026-12-22T10:00:00Z")
+    s2 = _load_sample_snapshot("snap_20261222T110000Z_000000000062", "2026-12-22T11:00:00Z")
+    store = _make_store(tmp_path, max_snapshots=3, max_age_days=7)
+    store.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
+    s1_path = store.output_dir / f"{s1['header']['snapshot_id']}.json"
+
+    if os.name != "posix":
+        os.chmod(store.index_path, stat.S_IREAD | stat.S_IWRITE)
+    store.index_path.unlink()
+    assert store.cleanup_unreferenced_snapshots() == 0
+    assert s1_path.is_file()
+
+    store.persist_snapshot(s1, now=base_dt - timedelta(hours=1))
+    _tamper_file(store.index_path, '{"schema_version":"0.1.0"}')
+    assert store.cleanup_unreferenced_snapshots() == 0
+    result = store.persist_snapshot(s2, now=base_dt)
+    assert result.outcome == "succeeded"
+    # The persist path must not reclaim old payloads after replacing an unreadable index.
+    assert s1_path.is_file()
+
+
+def test_snapshot_store_bounds_corrupt_quarantine_retention(tmp_path: Path) -> None:
+    base_dt = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    s1 = _load_sample_snapshot("snap_20261222T100000Z_000000000071", "2026-12-22T10:00:00Z")
+    store = _make_store(tmp_path, max_snapshots=2, max_age_days=1)
+    store.persist_snapshot(s1, now=base_dt)
+    corrupt_paths = [
+        store.output_dir / f".corrupt_snap_20261222T0{hour}0000Z_00000000007{index}.json"
+        for index, hour in enumerate((8, 9, 10), start=1)
+    ]
+    for path in corrupt_paths:
+        path.write_text("{corrupt", encoding="utf-8")
+    old_ts = base_dt.timestamp() - (2 * 86_400)
+    os.utime(corrupt_paths[0], (old_ts, old_ts))
+
+    store.cleanup_unreferenced_snapshots()
+
+    remaining = sorted(path.name for path in store.output_dir.glob(".corrupt_*.json"))
+    assert len(remaining) == 2
+    assert corrupt_paths[0].name not in remaining
