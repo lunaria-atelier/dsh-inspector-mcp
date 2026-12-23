@@ -70,6 +70,14 @@ class LoadedSnapshotView:
     index: SnapshotStoreIndex
 
 
+@dataclass(frozen=True)
+class _SnapshotVerification:
+    """Internal snapshot verification result that preserves transient I/O failures."""
+
+    model: ArchitectureSnapshot | None = None
+    io_error: bool = False
+
+
 def _utc_now(now: datetime | None) -> datetime:
     if now is None:
         return datetime.now(timezone.utc)
@@ -325,21 +333,51 @@ class SnapshotStore:
             _fsync_dir(self.output_dir)
         return removed
 
+    def _cleanup_corrupt_snapshots_unlocked(self) -> int:
+        """Bound quarantined corrupt payloads by the store retention window and count."""
+        now_ts = time.time()
+        cutoff = now_ts - (self.config.max_age_days * 86_400)
+        candidates: list[tuple[float, Path]] = []
+        for child in self.output_dir.iterdir():
+            if not child.is_file() or not child.name.startswith(".corrupt_"):
+                continue
+            try:
+                candidates.append((child.stat().st_mtime, child))
+            except OSError:
+                continue
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        removed = 0
+        for index, (mtime, child) in enumerate(candidates):
+            if index < self.config.max_snapshots and mtime >= cutoff:
+                continue
+            try:
+                _safe_unlink(child)
+                removed += 1
+            except OSError:
+                continue
+        if removed > 0:
+            _fsync_dir(self.output_dir)
+        return removed
+
     def cleanup_unreferenced_snapshots(self, *, min_age_seconds: float = 0.0) -> int:
         """Remove unreferenced snap_*.json files left behind after interrupted writes."""
         with self._store_lock():
-            if self.index_path.exists():
-                existing = self._try_read_existing_index()
-                if existing is None:
-                    # Fail-safe: never delete snapshot files when index.json is unreadable/unsupported.
-                    return 0
-                referenced = {e.filename for e in existing.history}
-            else:
-                referenced = set()
-            return self._cleanup_unreferenced_snapshots_unlocked(
+            if not self.index_path.exists():
+                # Without an index there is no authoritative reference set. Preserve payloads for recovery.
+                self._cleanup_corrupt_snapshots_unlocked()
+                return 0
+            existing = self._try_read_existing_index()
+            if existing is None:
+                # Fail-safe: never delete snapshot files when index.json is unreadable/unsupported.
+                self._cleanup_corrupt_snapshots_unlocked()
+                return 0
+            referenced = {e.filename for e in existing.history}
+            removed = self._cleanup_unreferenced_snapshots_unlocked(
                 referenced,
                 min_age_seconds=min_age_seconds,
             )
+            self._cleanup_corrupt_snapshots_unlocked()
+            return removed
 
     def _atomic_write_bytes(self, target_path: Path, raw_bytes: bytes, tmp_prefix: str) -> None:
         tmp_name = f".tmp_{tmp_prefix}_{os.getpid()}_{secrets.token_hex(4)}.json"
@@ -402,31 +440,31 @@ class SnapshotStore:
             return None
         return idx
 
-    def _verify_snapshot_entry_on_disk(self, entry: SnapshotHistoryEntry) -> ArchitectureSnapshot | None:
+    def _verify_snapshot_entry_on_disk(self, entry: SnapshotHistoryEntry) -> _SnapshotVerification:
         if entry.filename != f"{entry.snapshot_id}.json":
-            return None
+            return _SnapshotVerification()
         snap_path = self.output_dir / entry.filename
         if not snap_path.is_file():
-            return None
+            return _SnapshotVerification()
         try:
             raw_bytes = snap_path.read_bytes()
         except OSError:
-            return None
+            return _SnapshotVerification(io_error=True)
         if len(raw_bytes) != entry.byte_size or _sha256_digest(raw_bytes) != entry.sha256:
-            return None
+            return _SnapshotVerification()
         try:
             parsed = json.loads(raw_bytes.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-            return None
+            return _SnapshotVerification()
         if not isinstance(parsed, dict) or not _is_supported_schema_version(parsed.get("schema_version")):
-            return None
+            return _SnapshotVerification()
         try:
             model = ArchitectureSnapshot.model_validate(parsed)
         except ValidationError:
-            return None
+            return _SnapshotVerification()
         if audit_payload_safety(model):
-            return None
-        return model
+            return _SnapshotVerification()
+        return _SnapshotVerification(model=model)
 
     def _apply_retention(
         self,
@@ -625,7 +663,9 @@ class SnapshotStore:
                         pruned_ids.append(entry.snapshot_id)
                     except OSError:
                         continue
-            self._cleanup_unreferenced_snapshots_unlocked({e.filename for e in kept_history})
+            if old_index is not None:
+                self._cleanup_unreferenced_snapshots_unlocked({e.filename for e in kept_history})
+            self._cleanup_corrupt_snapshots_unlocked()
             if backup_removed or quarantined_any or pruned_ids:
                 _fsync_dir(self.output_dir)
 
@@ -687,7 +727,9 @@ class SnapshotStore:
         for cand in ordered_candidates:
             if exclude_snapshot_id is not None and cand.snapshot_id == exclude_snapshot_id:
                 continue
-            if self._verify_snapshot_entry_on_disk(cand) is not None:
+            verification = self._verify_snapshot_entry_on_disk(cand)
+            if verification.model is not None or verification.io_error:
+                # A transient read failure must not turn a valid LKG entry into a quarantined one.
                 intact_history.append(cand)
             else:
                 corrupted_entries.append(cand)
