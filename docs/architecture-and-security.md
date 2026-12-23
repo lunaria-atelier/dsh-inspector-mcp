@@ -75,7 +75,10 @@ flowchart LR
 ## 4. OS 级隔离与已知未验证边界
 
 - **模板隔离策略**：详见 [部署指南](deployment-and-kelivo.md) 与 `deploy/launchd/`、`deploy/systemd/`。
-- **未在本机完成、须在目标宿主机验证的边界**（明确标记 `Pending Host Verification`）：
-  - 原生 macOS `launchd` `LaunchDaemons`（`_dsh_collector` / `_dsh_mcp`）实机部署与 `launchctl` 探测。
-  - Linux 真实多 UID（`dsh-collector` / `dsh-mcp`）`EACCES` 隔离运行（WSL2 已验证非 root `0o550`/`0o440`、FIFO、symlink、TOCTOU、`flock` 与 `systemd-analyze` 模板语法）。
-  - 真实 DSH 宿主机 `npm` / `pnpm` / `@local` 布局兼容性。
+- **发布状态（v0.2.0，2026-12-23）**：软件版本已通过实机集成验收并正式发布。应用层安全边界（`SafeReader`、非执行 YAML 解析、`OutputGuard`、Bearer 鉴权、环境剥离、LKG 降级恢复）及真实 DSH 布局实采已在真实宿主机验证通过。
+- **移交部署阶段、尚未在真实宿主机验证的边界**（不阻塞软件发布；生产环境远程接入前必须完成）：
+  - 原生 macOS `launchd` `LaunchDaemons` 与 Linux `systemd` 的实托管与调度（plist / unit 语法已由自动化测试覆盖）。
+  - 真实多 UID（`_dsh_collector` / `dsh-collector` vs `_dsh_mcp` / `dsh-mcp`）`EACCES` 隔离运行（WSL2 已验证非 root `0o550`/`0o440`、FIFO、symlink、TOCTOU、`flock` 与 `systemd-analyze` 模板语法；POSIX 专属用例已在实机 `pytest` 通过）。
+  - 宿主机卸载与回滚演练。
+  - 真实 DSH 主进程停止场景的字面测试。
+- **已知限制（v0.3.0 Backlog，本版本未实现）**：安全黑名单对官方 shipped package 的误伤（`WARN_BUNDLE_SKIPPED`）、Group 嵌套 Loader Row 的 Override 静态匹配假阳性（`WARN_UNMATCHED_PATCH_TARGET`）、默认拒绝警告（`WARN_UNKNOWN_PLUGIN_DEFAULT_DENY`）的上下文预算与噪音治理。详见 [Phase 3 追溯文档](implementation/v0.2.0-phase3-traceability.md)。

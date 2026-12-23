@@ -2,7 +2,7 @@
 
 面向 **DeepSeek Harness (DSH)** 的**完全独立、非侵入式、Snapshot-first 只读**架构分析 MCP Server，通过 **Streamable HTTP**（`stateless_http=True`）暴露冻结契约定义的 **7 个只读观测工具**，供 Kelivo 等外部客户端挂载给“架构分析 Agent”使用，在不干扰主会话、不访问 DSH 原始目录、不污染主 Agent 上下文的前提下诊断与演进追踪 DSH 架构状态。
 
-> 当前包版本仍保持 `0.1.0`（v0.2.0 处于待发布/Review 阶段；请参见 [CHANGELOG.md](CHANGELOG.md) `## [Unreleased]`）。
+> 当前版本：**`v0.2.0`**（2026-12-23 正式发布，版本记录见 [CHANGELOG.md](CHANGELOG.md)）。OS 级多身份隔离等宿主机部署验证项已移交部署阶段且**尚未验证**，生产环境远程接入前请先完成[部署指南](docs/deployment-and-kelivo.md)中的安全检查。
 
 ---
 
@@ -22,7 +22,7 @@
 
 - [架构设计与安全规范](docs/architecture-and-security.md) — v0.2.0 分层、信任边界、读写隔离、`OutputGuard` 及 7 工具契约
 - [宿主机部署与 Kelivo 接入指南](docs/deployment-and-kelivo.md) — 拆分配置说明、OS 隔离部署模板、四步上线 SOP 与故障排查
-- [变更日志 (CHANGELOG.md)](CHANGELOG.md) — 版本发布与 v0.2.0 `Unreleased` 变更记录
+- [变更日志 (CHANGELOG.md)](CHANGELOG.md) — 版本发布记录（`v0.2.0` / `v0.1.0`）、升级指南与已知限制
 - [v0.2.0 Phase 1 追溯](docs/implementation/v0.2.0-phase1-traceability.md) · [Phase 2 追溯](docs/implementation/v0.2.0-phase2-traceability.md) · [Phase 3 追溯与 Ruriko 实机验收清单](docs/implementation/v0.2.0-phase3-traceability.md)
 
 ---
@@ -93,6 +93,8 @@ uv run dsh-inspector serve --config ./mcp_server.yaml --env-file ./mcp_server.en
 ```
 
 > 生产/宿主机多用户分离部署（macOS `launchd` / Linux `systemd`）与卸载回滚流程请参见 [部署与 Kelivo 接入指南](docs/deployment-and-kelivo.md)。
+>
+> **注意**：真实多 UID OS 权限隔离、原生 `LaunchDaemons` / `systemd` 实托管及卸载回滚演练**尚未在宿主机验证**（已移交部署阶段），正式接入生产环境前须按指南完成并归档证据。
 
 ---
 
