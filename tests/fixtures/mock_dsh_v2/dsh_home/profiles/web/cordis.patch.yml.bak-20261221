@@ -1,0 +1,3 @@
+- id: leaked-backup-row
+  config:
+    secret: CANARY_BACKUP_PATCH_SECRET_KEY

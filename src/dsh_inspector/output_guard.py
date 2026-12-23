@@ -33,6 +33,8 @@ from dsh_inspector.contracts.common import (
     SNAPSHOT_ID_PATTERN,
     ComponentId,
     ErrorCode,
+    JsExpressionRef,
+    RedactedPlaceholder,
     SafeDiagnostic,
     SafeSummaryText,
 )
@@ -423,6 +425,20 @@ def _check_string_safety(
 
 def _audit_allowed_fields_keys(obj: Any, path: str, findings: list[str]) -> None:
     if isinstance(obj, dict):
+        if "$kind" in obj:
+            kind = obj.get("$kind")
+            if kind == "cordis_js_expression":
+                try:
+                    JsExpressionRef.model_validate(obj)
+                except ValidationError:
+                    findings.append(f"{path}: invalid JsExpressionRef placeholder")
+                return
+            if kind == "redacted_value":
+                try:
+                    RedactedPlaceholder.model_validate(obj)
+                except ValidationError:
+                    findings.append(f"{path}: invalid RedactedPlaceholder placeholder")
+                return
         for key, val in obj.items():
             if not isinstance(key, str) or not _is_safe_config_key_str(key):
                 findings.append(f"{path}: disallowed nested config key")

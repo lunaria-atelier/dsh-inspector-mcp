@@ -1,0 +1,22 @@
+{
+  "name": "dsh-profile-web",
+  "private": true,
+  "dependencies": {
+    "@fictional-org/dsh-diagram-helper": "1.2.0",
+    "@fictional-vendor/opaque-connector": "0.9.3",
+    "@fictional-vendor/legacy-pack": "0.1.8",
+    "@local/fictional-review-preset": "link:fictional-review-preset"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@fictional-org/dsh-diagram-helper",
+        "@fictional-vendor/opaque-connector",
+        "@fictional-vendor/legacy-pack",
+        "@local/fictional-review-preset"
+      ]
+    }
+  }
+}

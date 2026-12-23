@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint: discover / dryrun / serve."""
+"""Unified CLI entrypoint: discover / dryrun / snapshot / serve."""
 
 from __future__ import annotations
 
@@ -19,11 +19,15 @@ from dsh_inspector.collectors import (
     collect_sanitized_config,
     collect_topology,
 )
-from dsh_inspector.config import ConfigError, InspectorConfig
+from dsh_inspector.config import ConfigError, InspectorConfig, load_collector_profile_config
+from dsh_inspector.contracts.common import SafeDiagnostic
 from dsh_inspector.discover import discover_profile, write_discovered_profile
+from dsh_inspector.native_collector import collect_architecture_snapshot
+from dsh_inspector.output_guard import OutputGuardError
 from dsh_inspector.profile import ProfileError, load_profile
 from dsh_inspector.safe_reader import SafeReader, SecurityViolationError
 from dsh_inspector.server import create_app
+from dsh_inspector.snapshot_store import SnapshotStore, SnapshotStoreError
 
 _LEAK_AUDIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("vendor_sk", re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b")),
@@ -154,6 +158,116 @@ def _cmd_dryrun(args: argparse.Namespace) -> int:
     return 0 if audit["leak_audit_passed"] else 2
 
 
+def _emit_snapshot_summary(summary: dict[str, Any], *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(summary, ensure_ascii=False))
+    else:
+        print(f"Snapshot outcome: {summary['outcome']}")
+        if summary["snapshot_id"]:
+            print(f"  Snapshot ID:  {summary['snapshot_id']}")
+        if summary["completeness"]:
+            print(f"  Completeness: {summary['completeness']}")
+        if summary["error_codes"]:
+            print(f"  Error codes:  {', '.join(summary['error_codes'])}")
+
+
+def _best_effort_record_failure(
+    store: SnapshotStore,
+    summary_text: str,
+) -> tuple[str, list[str]]:
+    diag = SafeDiagnostic(
+        code="ERR_COMPONENT_COLLECTION_FAILED",
+        severity="error",
+        component="profile_composition",
+        logical_target=None,
+        summary=summary_text,
+    )
+    try:
+        idx = store.record_failed_attempt([diag])
+        return (
+            idx.last_attempt.outcome,
+            [d.code for d in idx.last_attempt.errors if d.code.startswith("ERR_")],
+        )
+    except Exception:
+        return "failed_no_valid_snapshot", ["ERR_COMPONENT_COLLECTION_FAILED"]
+
+
+def _cmd_snapshot(args: argparse.Namespace) -> int:
+    cfg_path = Path(args.config)
+    collector_cfg = load_collector_profile_config(cfg_path)
+    store = SnapshotStore.from_collector_config(collector_cfg)
+
+    try:
+        store.cleanup_orphan_temp_files()
+        store.cleanup_unreferenced_snapshots()
+        prev_latest: str | None = None
+        try:
+            prev_latest = store.load_index().latest_valid_snapshot_id
+        except OutputGuardError:
+            prev_latest = None
+
+        result = collect_architecture_snapshot(
+            collector_cfg,
+            parent_snapshot_id=prev_latest,
+            trigger=args.trigger,
+        )
+        if result.is_total_failure or result.snapshot is None:
+            index = store.record_failed_attempt(result.errors)
+            outcome = index.last_attempt.outcome
+            snap_id = None
+            completeness = None
+            error_codes = [d.code for d in index.last_attempt.errors if d.code.startswith("ERR_")]
+        else:
+            persisted = store.persist_snapshot(result.snapshot)
+            outcome = persisted.outcome
+            snap_id = persisted.snapshot_id
+            completeness = result.snapshot.completeness if snap_id is not None else None
+            error_codes = [d.code for d in persisted.index.last_attempt.errors if d.code.startswith("ERR_")]
+    except OSError:
+        outcome, error_codes = _best_effort_record_failure(
+            store,
+            "Snapshot store I/O error prevented saving snapshot.",
+        )
+        _emit_snapshot_summary(
+            {
+                "ok": False,
+                "outcome": outcome,
+                "snapshot_id": None,
+                "completeness": None,
+                "error_codes": error_codes,
+            },
+            as_json=args.json,
+        )
+        return 1
+    except Exception:
+        outcome, error_codes = _best_effort_record_failure(
+            store,
+            "Unexpected error prevented snapshot collection or persistence.",
+        )
+        _emit_snapshot_summary(
+            {
+                "ok": False,
+                "outcome": outcome,
+                "snapshot_id": None,
+                "completeness": None,
+                "error_codes": error_codes,
+            },
+            as_json=args.json,
+        )
+        return 2
+
+    ok = outcome in ("succeeded", "partial_saved")
+    summary = {
+        "ok": ok,
+        "outcome": outcome,
+        "snapshot_id": snap_id,
+        "completeness": completeness,
+        "error_codes": error_codes,
+    }
+    _emit_snapshot_summary(summary, as_json=args.json)
+    return 0 if ok else 2
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     env_file = Path(args.env_file) if args.env_file else None
     config = InspectorConfig.from_env(
@@ -202,6 +316,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_dry.add_argument("--json", action="store_true", help="Print structured JSON output.")
     p_dry.set_defaults(func=_cmd_dryrun)
 
+    p_snap = sub.add_parser("snapshot", help="Collect an offline v0.2.0 architecture snapshot atomically.")
+    p_snap.add_argument("--config", required=True, help="Path to v0.2.0 collector_profile YAML/JSON.")
+    p_snap.add_argument(
+        "--trigger",
+        choices=("manual_cli", "scheduled_timer"),
+        default="manual_cli",
+        help="Trigger label recorded in snapshot header.",
+    )
+    p_snap.add_argument("--json", action="store_true", help="Print safe structured JSON summary.")
+    p_snap.set_defaults(func=_cmd_snapshot)
+
     p_srv = sub.add_parser("serve", help="Start authenticated Streamable HTTP MCP server.")
     p_srv.add_argument("--dsh-root", default=None, help="Override DSH_ROOT.")
     p_srv.add_argument("--data-dir", default=None, help="Override DSH_DATA_DIR.")
@@ -219,8 +344,33 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ConfigError, ProfileError, SecurityViolationError, FileNotFoundError) as exc:
+    except (
+        ConfigError,
+        ProfileError,
+        SecurityViolationError,
+        SnapshotStoreError,
+        OutputGuardError,
+        FileNotFoundError,
+    ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        if getattr(args, "command", None) == "snapshot" and getattr(args, "json", False):
+            _emit_snapshot_summary(
+                {
+                    "ok": False,
+                    "outcome": "failed_no_valid_snapshot",
+                    "snapshot_id": None,
+                    "completeness": None,
+                    "error_codes": ["ERR_COMPONENT_COLLECTION_FAILED"],
+                },
+                as_json=True,
+            )
+        else:
+            print(
+                f"ERROR: Unexpected failure ({type(exc).__name__}) while executing command.",
+                file=sys.stderr,
+            )
         return 1
 
 
